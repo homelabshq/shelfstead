@@ -18,8 +18,9 @@ RUN npm_config_arch="$(echo "$TARGETARCH" | sed 's/amd64/x64/')" \
     pnpm install --prod --frozen-lockfile
 
 FROM node:24-slim
+# aria2 downloads the files, wget is only used by the health check
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends wget ca-certificates \
+    && apt-get install -y --no-install-recommends aria2 wget ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production

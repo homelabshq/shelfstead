@@ -8,7 +8,11 @@ import {
   stopAllDownloads,
 } from "./services/downloader.js";
 import { scanLibrary } from "./services/library.js";
-import { scheduleCatalogSync, syncIfEmpty } from "./services/scheduler.js";
+import {
+  scheduleCatalogSync,
+  syncIfEmpty,
+  watchDownloadHours,
+} from "./services/scheduler.js";
 
 import browseRoutes from "./routes/browse.js";
 import downloadsRoutes from "./routes/downloads.js";
@@ -59,6 +63,7 @@ await scanLibrary().catch((err) =>
   console.error("Could not scan the library:", err)
 );
 scheduleCatalogSync();
+watchDownloadHours();
 syncIfEmpty();
 
 const port = Number(process.env.PORT) || 3000;
@@ -67,10 +72,10 @@ const server = serve({ fetch: app.fetch, port }, () =>
 );
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
+  process.on(signal, async () => {
     console.log("Shutting down...");
-    stopAllDownloads();
     server.close();
+    await stopAllDownloads();
     process.exit(0);
   });
 }

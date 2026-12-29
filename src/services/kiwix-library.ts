@@ -2,6 +2,7 @@ import { open, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import type { LocalZimWithCatalog } from "./library.js";
 import { getBookIcon } from "./catalog.js";
+import { escapeXml } from "./xml.js";
 import { parseZimName } from "./zim-name.js";
 
 const KIWIX_LIBRARY_FILE = "kiwix-library.opds";
@@ -20,17 +21,6 @@ async function readZimId(filePath: string): Promise<string | null> {
   } finally {
     await file.close();
   }
-}
-
-const ESCAPES: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-};
-
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"]/g, (char) => ESCAPES[char]);
 }
 
 function element(name: string, value: string | number | null | undefined) {

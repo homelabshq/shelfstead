@@ -9,7 +9,9 @@ import {
   getAvailableTags,
   getBookById,
   getBookIcon,
+  groupVariants,
   type Book,
+  type BookGroup,
   type SearchFilters,
 } from "../services/catalog.js";
 import {
@@ -20,7 +22,8 @@ import {
 } from "../services/downloader.js";
 import { formatBytes } from "../services/disk.js";
 import { getLibraryStatusMap, type LibraryStatus } from "../services/library.js";
-import { parseZimName } from "../services/zim-name.js";
+import { languageName } from "../services/languages.js";
+import { parseZimName, variantLabel } from "../services/zim-name.js";
 
 const app = new Hono();
 
@@ -125,7 +128,7 @@ function BookActions({ book, libraryStatus, download, error }: BookActionsProps)
           href={`https://library.kiwix.org/viewer#${encodeURIComponent(onlineName)}`}
           target="_blank"
           rel="noopener noreferrer"
-          class="btn btn-sm btn-outline-primary flex-grow-1"
+          class="btn btn-sm btn-outline-info flex-grow-1"
         >
           View
         </a>
@@ -145,9 +148,23 @@ function BookActions({ book, libraryStatus, download, error }: BookActionsProps)
   );
 }
 
-function BookCard(props: BookActionsProps) {
-  const { book } = props;
+interface BookCardProps {
+  group: BookGroup;
+  libraryStatus: Map<string, LibraryStatus>;
+  downloads: Map<string | null, DownloadView>;
+}
+
+function BookCard({ group, libraryStatus, downloads }: BookCardProps) {
+  const { title, variants } = group;
+  const [book] = variants;
   const description = book.description || "No description available";
+  const actions = (variant: Book) => (
+    <BookActions
+      book={variant}
+      libraryStatus={libraryStatus.get(variant.id)}
+      download={downloads.get(variant.id)}
+    />
+  );
 
   return (
     <div class="col-md-6 col-lg-4 mb-4">
@@ -164,13 +181,7 @@ function BookCard(props: BookActionsProps) {
                 height="32"
               />
             ) : null}
-            <div>
-              <h5 class="card-title mb-0">{book.title}</h5>
-              {/* Tells apart variants that share a title, e.g. maxi and nopic */}
-              <small class="text-muted text-break">
-                {parseZimName(book.url ?? book.name).series}
-              </small>
-            </div>
+            <h5 class="card-title mb-0">{title}</h5>
           </div>
           <p class="card-text text-muted small">
             {description.length > 150
@@ -179,15 +190,19 @@ function BookCard(props: BookActionsProps) {
           </p>
           <div class="mb-2 d-flex flex-wrap gap-1">
             {book.language?.split(",").map((lang) => (
-              <span class="badge bg-primary">{lang.trim()}</span>
+              <span class="badge bg-primary">{languageName(lang.trim())}</span>
             ))}
-            <span class="badge bg-secondary">
-              {formatBytes((book.size ?? 0) * 1024)}
-            </span>
-            {book.hasPictures && <span class="badge bg-success">pics</span>}
-            {book.hasVideos && <span class="badge bg-success">vids</span>}
+            {variants.length === 1 && (
+              <>
+                <span class="badge bg-secondary">
+                  {formatBytes((book.size ?? 0) * 1024)}
+                </span>
+                {book.hasPictures && <span class="badge bg-success">pics</span>}
+                {book.hasVideos && <span class="badge bg-success">vids</span>}
+              </>
+            )}
           </div>
-          <div class="small text-muted mb-2">
+          <div class="small text-muted">
             {book.articleCount ? (
               <span class="me-3">
                 {book.articleCount.toLocaleString()} articles
@@ -197,7 +212,22 @@ function BookCard(props: BookActionsProps) {
           </div>
         </div>
         <div class="card-footer bg-transparent">
-          <BookActions {...props} />
+          {variants.length === 1
+            ? actions(book)
+            : variants.map((variant) => (
+                <div class="mb-2">
+                  <div class="d-flex justify-content-between small mb-1">
+                    <span>
+                      {variantLabel(variant.url ?? "") ??
+                        parseZimName(variant.url ?? variant.name).series}
+                    </span>
+                    <span class="text-muted">
+                      {formatBytes((variant.size ?? 0) * 1024)}
+                    </span>
+                  </div>
+                  {actions(variant)}
+                </div>
+              ))}
         </div>
       </div>
     </div>
@@ -205,15 +235,15 @@ function BookCard(props: BookActionsProps) {
 }
 
 function BookList({
-  books,
+  groups,
   filters,
   offset,
 }: {
-  books: Book[];
+  groups: BookGroup[];
   filters: Filters;
   offset: number;
 }) {
-  if (books.length === 0) {
+  if (groups.length === 0) {
     return (
       <div class="col-12">
         <div class="alert alert-info">
@@ -229,14 +259,14 @@ function BookList({
 
   return (
     <>
-      {books.slice(offset, nextOffset).map((book) => (
+      {groups.slice(offset, nextOffset).map((group) => (
         <BookCard
-          book={book}
-          libraryStatus={libraryStatus.get(book.id)}
-          download={downloads.get(book.id)}
+          group={group}
+          libraryStatus={libraryStatus}
+          downloads={downloads}
         />
       ))}
-      {nextOffset < books.length && (
+      {nextOffset < groups.length && (
         // Replaces itself with the next page once scrolled into view
         <div
           class="col-12 text-center py-3"
@@ -303,7 +333,7 @@ function FilterSelect({
 }: {
   name: string;
   label: string;
-  options: string[];
+  options: { value: string; label: string }[];
   selected: string;
 }) {
   return (
@@ -315,8 +345,8 @@ function FilterSelect({
     >
       <option value="">{label}</option>
       {options.map((option) => (
-        <option value={option} selected={option === selected}>
-          {option}
+        <option value={option.value} selected={option.value === selected}>
+          {option.label}
         </option>
       ))}
     </select>
@@ -353,7 +383,7 @@ app.get("/", (c) => {
     );
   }
 
-  const books = searchBooks(filters);
+  const groups = groupVariants(searchBooks(filters));
 
   return c.html(
     <Layout title="Browse - ZIM Library" activeNav="browse">
@@ -379,7 +409,9 @@ app.get("/", (c) => {
                 <FilterSelect
                   name="lang"
                   label="All Languages"
-                  options={languages}
+                  options={languages
+                    .map((value) => ({ value, label: languageName(value) }))
+                    .sort((a, b) => a.label.localeCompare(b.label))}
                   selected={filters.language}
                 />
               </div>
@@ -387,7 +419,10 @@ app.get("/", (c) => {
                 <FilterSelect
                   name="category"
                   label="All Categories"
-                  options={getUniqueCategories()}
+                  options={getUniqueCategories().map((value) => ({
+                    value,
+                    label: value.replace(/_/g, " "),
+                  }))}
                   selected={filters.category}
                 />
               </div>
@@ -407,11 +442,11 @@ app.get("/", (c) => {
       <TagFilter filters={filters} />
 
       <p class="text-muted mb-3">
-        {books.length.toLocaleString()} available books
+        {groups.length.toLocaleString()} available books
       </p>
 
       <div class="row">
-        <BookList books={books} filters={filters} offset={0} />
+        <BookList groups={groups} filters={filters} offset={0} />
       </div>
     </Layout>
   );
@@ -422,7 +457,11 @@ app.get("/search", (c) => {
   const filters = readFilters(c);
   const offset = Math.max(parseInt(c.req.query("offset") ?? "0", 10) || 0, 0);
   return c.html(
-    <BookList books={searchBooks(filters)} filters={filters} offset={offset} />
+    <BookList
+      groups={groupVariants(searchBooks(filters))}
+      filters={filters}
+      offset={offset}
+    />
   );
 });
 

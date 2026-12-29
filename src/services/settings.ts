@@ -5,6 +5,10 @@ export interface AppSettings {
   kiwixServeUrl: string; // Empty: same host as this app, see kiwix-url.ts
   catalogSyncInterval: string; // cron expression
   maxConcurrentDownloads: string;
+  speedLimit: string; // MB/s for all downloads together, 0: unlimited
+  downloadFrom: string; // HH:MM, empty: downloads run at any time
+  downloadTo: string;
+  notifyUrl: string; // ntfy topic, empty: no notifications
 }
 
 // Used until a value is saved from the settings page
@@ -13,6 +17,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   kiwixServeUrl: process.env.KIWIX_SERVE_URL || "",
   catalogSyncInterval: "0 0 * * *", // Daily at midnight
   maxConcurrentDownloads: "2",
+  speedLimit: "0",
+  downloadFrom: "",
+  downloadTo: "",
+  notifyUrl: "",
 };
 
 // Older versions stored this default on first start, so it isn't a user's choice

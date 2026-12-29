@@ -141,6 +141,22 @@ export async function deleteLocalZim(zim: LocalZim): Promise<void> {
   await scanLibrary();
 }
 
+/** Delete older releases of the book in the given, newly downloaded file */
+export async function removeOldReleases(fileName: string): Promise<void> {
+  const { series, release } = parseZimName(fileName);
+  const zims = getLocalLibrary();
+  // Only ever delete something if the new file really made it into the library
+  if (!release || !zims.some((zim) => zim.fileName === fileName)) return;
+
+  for (const zim of zims) {
+    const other = parseZimName(zim.fileName);
+    if (other.series === series && other.release && other.release < release) {
+      console.log(`Deleting ${zim.fileName}, replaced by ${fileName}`);
+      await deleteLocalZim(zim);
+    }
+  }
+}
+
 export interface LibraryStatus {
   hasUpdate: boolean;
   localZimId: number;

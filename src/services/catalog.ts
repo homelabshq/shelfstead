@@ -1,131 +1,38 @@
-import { XMLParser } from "fast-xml-parser";
 import {
   db,
   catalogBooks,
   downloads,
   localZims,
+  settings,
   type NewCatalogBook,
 } from "../db/index.js";
 import { eq, getTableColumns, isNotNull, sql } from "drizzle-orm";
 import { readFile } from "fs/promises";
+import { Worker } from "worker_threads";
+import { parseCatalog, splitList } from "./catalog-parser.js";
 
-const KIWIX_CATALOG_URL =
-  "https://download.kiwix.org/library/library_zim.xml";
+const LAST_SYNC_KEY = "lastCatalogSync";
 
-interface KiwixBook {
-  "@_id": string;
-  "@_name": string;
-  "@_title": string;
-  "@_description"?: string;
-  "@_language"?: string;
-  "@_creator"?: string;
-  "@_publisher"?: string;
-  "@_date"?: string;
-  "@_size"?: string;
-  "@_url"?: string;
-  "@_favicon"?: string;
-  "@_tags"?: string;
-  "@_mediaCount"?: string;
-  "@_articleCount"?: string;
-}
-
-interface KiwixLibrary {
-  library?: { book?: KiwixBook[] } | string;
-}
-
-async function fetchCatalog(): Promise<string> {
-  console.log("Fetching Kiwix catalog...");
-  const response = await fetch(KIWIX_CATALOG_URL, {
-    signal: AbortSignal.timeout(10 * 60 * 1000),
+/**
+ * Bring the stored catalog in line with the given books. Entries hardly ever
+ * change once published, so only new and changed ones are written.
+ */
+function storeCatalog(books: NewCatalogBook[]): number {
+  const stored = new Map(
+    db
+      .select(bookColumns)
+      .from(catalogBooks)
+      .where(isNotNull(catalogBooks.syncedAt))
+      .all()
+      .map((book) => [book.id, book])
+  );
+  const compared = Object.keys(columnsWithoutIcon).filter(
+    (key) => key !== "syncedAt"
+  ) as (keyof NewCatalogBook & keyof Book)[];
+  const changed = books.filter((book) => {
+    const old = stored.get(book.id);
+    return !old || compared.some((key) => (book[key] ?? null) !== old[key]);
   });
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch catalog: ${response.status} ${response.statusText}`
-    );
-  }
-  return response.text();
-}
-
-function parseTagsString(tagsString: string | undefined) {
-  const userTags: string[] = [];
-  const special = new Map<string, string>();
-
-  for (const tag of splitList(tagsString, ";")) {
-    if (tag.startsWith("_")) {
-      const separator = tag.indexOf(":");
-      if (separator > 0) {
-        special.set(tag.slice(1, separator), tag.slice(separator + 1));
-      }
-    } else {
-      userTags.push(tag);
-    }
-  }
-
-  const flag = (name: string) =>
-    special.has(name) ? special.get(name) === "yes" : null;
-
-  return {
-    tags: userTags.length > 0 ? userTags.join(";") : null,
-    category: special.get("category") ?? null,
-    hasFtIndex: flag("ftindex"),
-    hasPictures: flag("pictures"),
-    hasVideos: flag("videos"),
-    hasDetails: flag("details"),
-  };
-}
-
-function splitList(value: string | null | undefined, separator: string) {
-  return (value ?? "")
-    .split(separator)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function parseCatalog(xml: string): NewCatalogBook[] {
-  // A cut-off response would otherwise parse fine and look like a smaller catalog
-  if (!xml.trimEnd().endsWith("</library>")) {
-    throw new Error("Catalog is incomplete or not a Kiwix library file");
-  }
-
-  const parser = new XMLParser({
-    ignoreAttributes: false,
-    attributeNamePrefix: "@_",
-    isArray: (name) => name === "book",
-  });
-
-  const { library } = parser.parse(xml) as KiwixLibrary;
-  const books = typeof library === "object" ? (library.book ?? []) : [];
-  if (books.length === 0) {
-    throw new Error("Catalog contains no books");
-  }
-
-  const syncedAt = new Date();
-  const toInt = (value: string | undefined) =>
-    value ? parseInt(value, 10) : null;
-
-  return books.map((book) => ({
-    id: book["@_id"],
-    name: book["@_name"],
-    title: book["@_title"],
-    description: book["@_description"] ?? null,
-    language: book["@_language"] ?? null,
-    creator: book["@_creator"] ?? null,
-    publisher: book["@_publisher"] ?? null,
-    date: book["@_date"] ?? null,
-    size: toInt(book["@_size"]),
-    url: book["@_url"] ?? null,
-    favicon: book["@_favicon"] ?? null,
-    ...parseTagsString(book["@_tags"]),
-    mediaCount: toInt(book["@_mediaCount"]),
-    articleCount: toInt(book["@_articleCount"]),
-    syncedAt,
-  }));
-}
-
-/** Replace the stored catalog with the given library XML */
-export function syncCatalogFromXml(xml: string): number {
-  const books = parseCatalog(xml);
-  console.log(`Syncing ${books.length} books to database...`);
 
   const { id: _id, ...updatable } = getTableColumns(catalogBooks);
   const overwrite = Object.fromEntries(
@@ -138,9 +45,9 @@ export function syncCatalogFromXml(xml: string): number {
   // One transaction: far fewer disk syncs, and a failure keeps the old catalog
   db.transaction((tx) => {
     const batchSize = 200;
-    for (let i = 0; i < books.length; i += batchSize) {
+    for (let i = 0; i < changed.length; i += batchSize) {
       tx.insert(catalogBooks)
-        .values(books.slice(i, i + batchSize))
+        .values(changed.slice(i, i + batchSize))
         .onConflictDoUpdate({ target: catalogBooks.id, set: overwrite })
         .run();
     }
@@ -157,19 +64,43 @@ export function syncCatalogFromXml(xml: string): number {
         AND id NOT IN (SELECT book_id FROM ${localZims} WHERE book_id IS NOT NULL)
     `);
     tx.update(catalogBooks).set({ syncedAt: null }).where(outdated).run();
+
+    const value = String(Date.now());
+    tx.insert(settings)
+      .values({ key: LAST_SYNC_KEY, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run();
   });
 
   cache = null;
-  console.log("Catalog sync complete!");
+  console.log(`Synced ${books.length} books, ${changed.length} new or changed`);
   return books.length;
+}
+
+export function syncCatalogFromXml(xml: string): number {
+  return storeCatalog(parseCatalog(xml));
 }
 
 export async function syncCatalogFromFile(filePath: string): Promise<number> {
   return syncCatalogFromXml(await readFile(filePath, "utf-8"));
 }
 
+/** Download and parse in a worker, which would block all requests otherwise */
+function loadCatalog(): Promise<NewCatalogBook[]> {
+  const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+  const worker = new Worker(
+    new URL(`./catalog-worker.${extension}`, import.meta.url)
+  );
+  return new Promise((resolve, reject) => {
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", () => reject(new Error("Catalog worker stopped")));
+  });
+}
+
 export async function syncCatalog(): Promise<number> {
-  return syncCatalogFromXml(await fetchCatalog());
+  console.log("Fetching Kiwix catalog...");
+  return storeCatalog(await loadCatalog());
 }
 
 // Icons make up ~90% of the catalog, so they are only read when requested
@@ -234,10 +165,13 @@ function getCatalog(): CatalogCache {
     .from(catalogBooks)
     .where(isNotNull(catalogBooks.syncedAt))
     .all();
-  const lastSync = books.reduce(
-    (latest, book) => Math.max(latest, book.syncedAt?.getTime() ?? 0),
-    0
-  );
+  const lastSync =
+    Number(
+      db.select().from(settings).where(eq(settings.key, LAST_SYNC_KEY)).get()
+        ?.value
+    ) ||
+    // Not recorded by older versions, which updated every entry instead
+    books.reduce((last, book) => Math.max(last, Number(book.syncedAt)), 0);
 
   const collator = new Intl.Collator("en", { numeric: true });
   const entries = books
@@ -256,7 +190,7 @@ function getCatalog(): CatalogCache {
     entries,
     languages: sortedUnique(entries.flatMap((entry) => entry.languages)),
     categories: sortedUnique(entries.flatMap((entry) => entry.book.category ?? [])),
-    lastSync: lastSync > 0 ? new Date(lastSync) : null,
+    lastSync: lastSync ? new Date(lastSync) : null,
   };
   return cache;
 }
@@ -313,4 +247,24 @@ export function getAvailableTags(
         : []
     )
   );
+}
+
+export interface BookGroup {
+  title: string;
+  variants: Book[]; // Largest first
+}
+
+/** Combine variants of the same book (maxi, nopic, mini), keeping the order */
+export function groupVariants(books: Book[]): BookGroup[] {
+  const groups = new Map<string, BookGroup>();
+  for (const book of books) {
+    const key = `${book.name}\n${book.language}`;
+    const group = groups.get(key);
+    if (group) group.variants.push(book);
+    else groups.set(key, { title: book.title, variants: [book] });
+  }
+  for (const { variants } of groups.values()) {
+    variants.sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+  }
+  return [...groups.values()];
 }

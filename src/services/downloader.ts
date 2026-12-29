@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from "child_process";
 import {
   db,
   catalogBooks,
@@ -9,27 +8,36 @@ import {
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { existsSync, renameSync, statSync } from "fs";
 import { mkdir, rename, rm, stat } from "fs/promises";
-import { basename, join } from "path";
+import { basename, dirname, join } from "path";
+import { setTimeout as sleep } from "timers/promises";
 import { XMLParser } from "fast-xml-parser";
+import { escapeXml } from "./xml.js";
 import { getSetting } from "./settings.js";
 import { formatBytes, getDiskSpace, hasEnoughSpace } from "./disk.js";
 import { getBookById } from "./catalog.js";
 import { scanLibrary } from "./library.js";
+import {
+  addTransfer,
+  forgetTransfer,
+  getTransfer,
+  removeTransfer,
+  stopAria2,
+  type TransferStatus,
+} from "./aria2.js";
+import { isDownloadTime } from "./download-hours.js";
+import { notify } from "./notify.js";
 
-const MAX_MIRRORS = 5;
+const POLL_INTERVAL_MS = 500;
 
-// Mirror speeds easily differ by a factor of ten, so it pays off to compare
-// them first unless the file is small
-const PROBE_MIN_FILE_SIZE = 100 * 1024 * 1024;
-const PROBE_BYTES = 10 * 1024 * 1024;
-const PROBE_TIMEOUT_MS = 6000;
+export const CANCELLED = "Cancelled by user";
 
 interface Job {
-  child: ChildProcess | null;
-  /** Set when the user or a shutdown ends the job, so it isn't marked as failed */
-  stopped: boolean;
-  startedAt: number;
-  startBytes: number;
+  /** Ends the job early, so it isn't marked as failed */
+  abort: AbortController;
+  /** Settles once aria2 no longer touches the files */
+  finished: Promise<void>;
+  bytesDone: number;
+  bytesPerSecond: number;
 }
 
 // Downloads this process is working on, by download id
@@ -37,6 +45,9 @@ const activeJobs = new Map<number, Job>();
 
 /** Unfinished files get a suffix so nothing mistakes them for a usable ZIM */
 const partialPath = (filePath: string) => `${filePath}.part`;
+
+/** aria2 keeps track of the finished pieces in a file next to the partial one */
+const controlPath = (filePath: string) => `${partialPath(filePath)}.aria2`;
 
 function fileSize(path: string): number {
   return statSync(path, { throwIfNoEntry: false })?.size ?? 0;
@@ -53,41 +64,72 @@ function getDownload(id: number): Download | undefined {
 interface Meta4File {
   fileName: string;
   size: number | null;
-  urls: string[]; // Best mirror first
+  /** Metalink document for aria2, which saves to the partial file name */
+  metalink: string;
 }
 
+interface Meta4Xml {
+  metalink?: {
+    file?: {
+      "@_name": string;
+      size?: string;
+      hash?: { "#text": string; "@_type": string }[];
+      url?: { "#text": string; "@_priority"?: string }[];
+    };
+  };
+}
+
+/**
+ * Read a meta4 file and rebuild it with only what we want aria2 to use:
+ * checksums and web mirrors, saved under a file name we control.
+ */
 export function parseMeta4(xml: string): Meta4File {
+  // Checksums per piece let aria2 repair damage without starting over. Large
+  // files have tens of thousands, so they are passed on without parsing them.
+  const pieces = xml.match(/<pieces [^]*?<\/pieces>/)?.[0] ?? "";
+  const isPlain =
+    /^<pieces [^<>]*>\s*(?:<hash>[0-9a-f]+<\/hash>\s*)+<\/pieces>$/i.test(pieces);
+
   const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
     parseTagValue: false,
-    isArray: (name) => name === "url",
+    alwaysCreateTextNode: true,
+    isArray: (name) => name === "url" || name === "hash",
   });
-  type Url = string | { "#text": string; "@_priority"?: string };
-  const file = parser.parse(xml)?.metalink?.file as
-    | { "@_name": string; size?: string; url?: Url[] }
-    | undefined;
-
-  const mirrors = (file?.url ?? [])
-    .map((url) =>
-      typeof url === "string"
-        ? { url, priority: 99 }
-        : { url: url["#text"], priority: Number(url["@_priority"] ?? 99) }
-    )
-    .filter(({ url }) => /^https?:\/\//.test(url))
-    .sort((a, b) => a.priority - b.priority);
+  const text = (value: string | { "#text": string } | undefined) =>
+    typeof value === "object" ? value["#text"] : value;
+  const file = (parser.parse(xml.replace(pieces, "")) as Meta4Xml).metalink?.file;
 
   // basename: the name decides where we write, so it must not contain a path
   const fileName = basename(file?.["@_name"] ?? "");
-  if (!fileName.toLowerCase().endsWith(".zim") || mirrors.length === 0) {
+  const urls = (file?.url ?? []).filter((url) =>
+    /^https?:\/\//.test(url["#text"])
+  );
+  if (!file || !fileName.toLowerCase().endsWith(".zim") || urls.length === 0) {
     throw new Error("Kiwix returned an invalid download description");
   }
 
-  return {
-    fileName,
-    size: Number(file?.size) || null,
-    urls: mirrors.map(({ url }) => url),
-  };
+  const size = Number(text(file.size)) || null;
+  const metalink = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<metalink xmlns="urn:ietf:params:xml:ns:metalink">',
+    `<file name="${escapeXml(partialPath(fileName))}">`,
+    size ? `<size>${size}</size>` : "",
+    ...(file.hash ?? []).map(
+      (hash) =>
+        `<hash type="${escapeXml(hash["@_type"])}">${escapeXml(hash["#text"])}</hash>`
+    ),
+    isPlain ? pieces : "",
+    ...urls.map(
+      (url) =>
+        `<url priority="${Number(url["@_priority"]) || 99}">${escapeXml(url["#text"])}</url>`
+    ),
+    "</file>",
+    "</metalink>",
+  ].join("\n");
+
+  return { fileName, size, metalink };
 }
 
 async function fetchMeta4(url: string): Promise<Meta4File> {
@@ -105,37 +147,12 @@ async function fetchMeta4(url: string): Promise<Meta4File> {
   return parseMeta4(await response.text());
 }
 
-/** Load the start of the file from every mirror and put the fastest first */
-export async function rankMirrors(urls: string[]): Promise<string[]> {
-  const results = await Promise.all(
-    urls.map(async (url) => {
-      const startedAt = Date.now();
-      let bytes = 0;
-      try {
-        const response = await fetch(url, {
-          headers: { Range: `bytes=0-${PROBE_BYTES - 1}` },
-          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-        });
-        if (response.ok && response.body) {
-          for await (const chunk of response.body) {
-            bytes += chunk.length;
-            if (bytes >= PROBE_BYTES) break;
-          }
-        }
-      } catch {
-        // Timed out or failed: what arrived until then still counts
-      }
-      return { url, speed: bytes / Math.max(Date.now() - startedAt, 1) };
-    })
+/** While a download runs, its progress is only kept in memory */
+function getBytesDone(download: Download): number {
+  return Math.max(
+    activeJobs.get(download.id)?.bytesDone ?? 0,
+    download.bytesDownloaded ?? 0
   );
-  results.sort((a, b) => b.speed - a.speed);
-  console.log(
-    "Mirror speeds:",
-    results
-      .map(({ url, speed }) => `${new URL(url).host} ${formatBytes(speed * 1000)}/s`)
-      .join(", ")
-  );
-  return results.map(({ url }) => url);
 }
 
 /** Bytes that queued and running downloads still have to write */
@@ -150,12 +167,11 @@ function getPendingBytes(exceptBookId: string): number {
       )
     )
     .all()
-    .reduce((sum, download) => {
-      const done = download.filePath
-        ? fileSize(partialPath(download.filePath))
-        : 0;
-      return sum + Math.max((download.totalBytes ?? 0) - done, 0);
-    }, 0);
+    .reduce(
+      (sum, download) =>
+        sum + Math.max((download.totalBytes ?? 0) - getBytesDone(download), 0),
+      0
+    );
 }
 
 /** Queue a book for download. Continues a partial file if there is one. */
@@ -178,7 +194,10 @@ export async function startDownload(bookId: string): Promise<void> {
   const filePath =
     existing && existing.status !== "completed" ? existing.filePath : null;
 
-  const done = filePath ? fileSize(partialPath(filePath)) : 0;
+  const done =
+    existing && filePath && existsSync(partialPath(filePath))
+      ? getBytesDone(existing)
+      : 0;
   const required = Math.max(totalBytes - done, 0) + getPendingBytes(bookId);
   if (!hasEnoughSpace(disk.available, required)) {
     throw new Error(
@@ -205,8 +224,23 @@ export async function startDownload(bookId: string): Promise<void> {
   processQueue();
 }
 
-/** Start queued downloads until the configured limit is reached */
+/**
+ * Start queued downloads until the configured limit is reached. Outside the
+ * download hours, put running downloads back into the queue instead.
+ */
 export function processQueue(): void {
+  if (shuttingDown) return;
+
+  if (!isDownloadTime()) {
+    for (const [id, job] of activeJobs) {
+      if (!job.abort.signal.aborted) {
+        stopJob(id);
+        updateDownload(id, { status: "queued" });
+      }
+    }
+    return;
+  }
+
   const limit = Number(getSetting("maxConcurrentDownloads"));
   const queued = db
     .select()
@@ -217,33 +251,53 @@ export function processQueue(): void {
 
   for (const download of queued) {
     if (activeJobs.size >= limit) return;
-    // Paused and resumed so quickly that the old wget hasn't exited yet.
+    // Paused and resumed so quickly that the old job is still stopping.
     // Its cleanup calls processQueue again.
     if (activeJobs.has(download.id)) continue;
 
-    const job: Job = { child: null, stopped: false, startedAt: 0, startBytes: 0 };
+    const job: Job = {
+      abort: new AbortController(),
+      finished: Promise.resolve(),
+      bytesDone: 0,
+      bytesPerSecond: 0,
+    };
     activeJobs.set(download.id, job);
     updateDownload(download.id, { status: "downloading" });
 
-    runDownload(download, job)
+    job.finished = runDownload(download, job)
       .catch((err: Error) => {
-        if (job.stopped) return;
+        if (job.abort.signal.aborted) return;
         console.error(`Download ${download.id} failed:`, err.message);
-        updateDownload(download.id, { status: "failed", error: err.message });
+        updateDownload(download.id, {
+          status: "failed",
+          error: err.message,
+          bytesDownloaded: getBytesDone(download),
+        });
+        const title = getBookById(download.bookId ?? "")?.title ?? "Unknown Book";
+        notify("Download failed", `${title}: ${err.message}`);
       })
       .finally(() => {
         activeJobs.delete(download.id);
-        if (!shuttingDown) processQueue();
+        processQueue();
       });
   }
 }
 
+type CompletedListener = (fileName: string) => Promise<void>;
+const completedListeners: CompletedListener[] = [];
+
+/** Run something after a download is complete and part of the library */
+export function onDownloadCompleted(listener: CompletedListener): void {
+  completedListeners.push(listener);
+}
+
 async function runDownload(download: Download, job: Job): Promise<void> {
+  const { signal } = job.abort;
   const book = download.bookId ? getBookById(download.bookId) : undefined;
   if (!book?.url) throw new Error("This book is no longer in the catalog");
 
   const meta4 = await fetchMeta4(book.url);
-  if (job.stopped) return;
+  if (signal.aborted) return;
 
   // Continue where the partial file is, even if the download folder has changed
   const filePath =
@@ -251,93 +305,77 @@ async function runDownload(download: Download, job: Job): Promise<void> {
       ? download.filePath
       : join(getSetting("downloadFolder"), meta4.fileName);
   const partial = partialPath(filePath);
-  const totalBytes = meta4.size ?? download.totalBytes;
-  updateDownload(download.id, { filePath, totalBytes });
+  updateDownload(download.id, {
+    filePath,
+    totalBytes: meta4.size ?? download.totalBytes,
+  });
 
-  let mirrors = meta4.urls;
-  if ((totalBytes ?? 0) - fileSize(partial) >= PROBE_MIN_FILE_SIZE) {
-    mirrors = await rankMirrors(mirrors);
-    if (job.stopped) return;
-  }
-
-  job.startBytes = fileSize(partial);
-  job.startedAt = Date.now();
-
-  let error: string | null = null;
-  for (const url of mirrors.slice(0, MAX_MIRRORS)) {
-    console.log(`Downloading ${meta4.fileName} from ${new URL(url).host}`);
-    error = await runWget(url, partial, job);
-    if (job.stopped) return;
-    if (!error) break;
-    console.warn(`Mirror failed: ${error}`);
-  }
-  if (error) throw new Error(error);
+  console.log(`Downloading ${meta4.fileName}`);
+  await transfer(meta4.metalink, filePath, job);
+  if (signal.aborted) return;
 
   const { size } = await stat(partial);
   if (meta4.size && size !== meta4.size) {
-    // An oversized file can't be continued, so make sure a retry starts fresh
-    if (size > meta4.size) await rm(partial, { force: true });
     throw new Error(
       `Downloaded file has the wrong size (${size} instead of ${meta4.size} bytes)`
     );
   }
-  if (job.stopped) return;
 
   await rename(partial, filePath);
+  await rm(controlPath(filePath), { force: true });
   updateDownload(download.id, {
     status: "completed",
     bytesDownloaded: size,
     completedAt: new Date(),
   });
   console.log(`Finished ${meta4.fileName}`);
+  notify("Download finished", `${book.title} (${formatBytes(size)})`);
 
-  await scanLibrary().catch((err) =>
-    console.error("Could not update the library:", err)
-  );
-}
-
-/** Resolves to an error message, or null on success */
-function runWget(url: string, output: string, job: Job): Promise<string | null> {
-  return new Promise((resolve) => {
-    const wget = spawn(
-      "wget",
-      ["-c", "-nv", "--tries=3", "--timeout=30", "-O", output, "--", url],
-      { stdio: ["ignore", "ignore", "pipe"] }
-    );
-    job.child = wget;
-
-    let log = "";
-    wget.stderr.on("data", (data: Buffer) => {
-      log = (log + data.toString()).slice(-2000);
-    });
-
-    wget.on("error", (err) => resolve(`Could not run wget: ${err.message}`));
-    wget.on("close", (code) => {
-      job.child = null;
-      const reason = log
-        .trim()
-        .split("\n")
-        .pop()
-        ?.replace(/^\d{4}-\d{2}-\d{2} [\d:]+ /, ""); // wget's own timestamp
-      resolve(
-        code === 0 ? null : reason || `wget exited with code ${code ?? "unknown"}`
-      );
-    });
-  });
-}
-
-function stopJob(id: number): void {
-  const job = activeJobs.get(id);
-  if (job) {
-    job.stopped = true;
-    job.child?.kill("SIGTERM");
+  try {
+    await scanLibrary();
+    for (const listener of completedListeners) await listener(meta4.fileName);
+  } catch (err) {
+    console.error("Could not update the library:", err);
   }
 }
 
-/**
- * Stop wget but keep the partial file. Unlike suspending the process, this
- * survives restarts and doesn't hold a mirror connection open.
- */
+/** Have aria2 download a file. Returns when it is complete or the job aborted. */
+async function transfer(
+  metalink: string,
+  filePath: string,
+  job: Job
+): Promise<void> {
+  // Without a control file, aria2 has to read what is there to know what's
+  // missing. That is the case for partial files older versions left behind.
+  const checkExisting =
+    existsSync(partialPath(filePath)) && !existsSync(controlPath(filePath));
+  const gid = await addTransfer(metalink, dirname(filePath), checkExisting);
+  const { signal } = job.abort;
+
+  let status: TransferStatus;
+  do {
+    await sleep(POLL_INTERVAL_MS, undefined, { signal }).catch(() => {});
+    if (signal.aborted) return removeTransfer(gid);
+
+    status = await getTransfer(gid);
+    job.bytesDone = status.bytesDone;
+    job.bytesPerSecond = status.bytesPerSecond;
+  } while (status.state === "active" || status.state === "waiting");
+
+  await forgetTransfer(gid);
+  if (status.state !== "complete") throw new Error(status.error);
+}
+
+/** Stop working on a download and remember how far it got */
+function stopJob(id: number): void {
+  const job = activeJobs.get(id);
+  if (!job) return;
+  const download = getDownload(id);
+  if (download) updateDownload(id, { bytesDownloaded: getBytesDone(download) });
+  job.abort.abort();
+}
+
+/** Stop a download but keep the partial file */
 export function pauseDownload(id: number): void {
   const download = getDownload(id);
   if (download?.status !== "downloading" && download?.status !== "queued") return;
@@ -356,8 +394,11 @@ export async function resumeDownload(id: number): Promise<void> {
 }
 
 async function discardPartial(download: Download): Promise<void> {
+  // aria2 writes its control file one last time when it stops
+  await activeJobs.get(download.id)?.finished;
   if (download.filePath && download.status !== "completed") {
     await rm(partialPath(download.filePath), { force: true });
+    await rm(controlPath(download.filePath), { force: true });
   }
 }
 
@@ -369,7 +410,7 @@ export async function cancelDownload(id: number): Promise<void> {
   stopJob(id);
   updateDownload(id, {
     status: "failed",
-    error: "Cancelled by user",
+    error: CANCELLED,
     filePath: null,
     bytesDownloaded: 0,
   });
@@ -416,10 +457,11 @@ export function resumeInterruptedDownloads(): void {
 
 let shuttingDown = false;
 
-/** Stop all wget processes; the downloads continue on the next start */
-export function stopAllDownloads(): void {
+/** Stop all downloads in a way that lets them continue on the next start */
+export async function stopAllDownloads(): Promise<void> {
   shuttingDown = true;
   for (const id of activeJobs.keys()) stopJob(id);
+  await stopAria2();
 }
 
 export interface DownloadView extends Download {
@@ -431,16 +473,10 @@ export interface DownloadView extends Download {
 
 function toView(download: Download, title: string | null): DownloadView {
   const total = download.totalBytes ?? 0;
-  const done =
-    download.status !== "completed" && download.filePath
-      ? fileSize(partialPath(download.filePath))
-      : (download.bytesDownloaded ?? 0);
-
-  const job = activeJobs.get(download.id);
-  const elapsed = job?.startedAt ? (Date.now() - job.startedAt) / 1000 : 0;
+  const done = getBytesDone(download);
   const speed =
-    job && download.status === "downloading" && elapsed > 2
-      ? (done - job.startBytes) / elapsed
+    download.status === "downloading"
+      ? (activeJobs.get(download.id)?.bytesPerSecond ?? 0)
       : 0;
 
   return {

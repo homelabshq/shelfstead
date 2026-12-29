@@ -1,0 +1,198 @@
+import { spawn, type ChildProcess } from "child_process";
+import { randomBytes } from "crypto";
+import { createServer, type AddressInfo } from "net";
+import { getSetting } from "./settings.js";
+
+const ARGS = [
+  "--no-conf",
+  "--quiet",
+  "--enable-rpc",
+  "--rpc-max-request-size=64M", // Piece checksums of large files take megabytes
+  "--rpc-save-upload-metadata=false",
+  `--stop-with-process=${process.pid}`,
+  "--max-concurrent-downloads=100", // The queue in downloader.ts sets the limit
+  "--split=8",
+  "--max-connection-per-server=2",
+  "--min-split-size=4M",
+  "--connect-timeout=15",
+  "--timeout=60",
+  "--max-tries=5",
+  "--retry-wait=5",
+  "--file-allocation=none",
+  "--auto-file-renaming=false",
+  "--auto-save-interval=10",
+];
+
+interface Daemon {
+  child: ChildProcess;
+  exited: Promise<void>;
+  call: <T>(method: string, ...params: unknown[]) => Promise<T>;
+}
+
+let daemon: Promise<Daemon> | null = null;
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+/** aria2's limit in bytes per second; 0 means unlimited */
+function speedLimit(): string {
+  return String(Math.round(Number(getSetting("speedLimit")) * 1024 * 1024));
+}
+
+async function launch(): Promise<Daemon> {
+  const port = await getFreePort();
+  const secret = randomBytes(16).toString("hex");
+  const child = spawn(
+    "aria2c",
+    [
+      ...ARGS,
+      `--rpc-listen-port=${port}`,
+      `--rpc-secret=${secret}`,
+      `--max-overall-download-limit=${speedLimit()}`,
+    ],
+    { stdio: "ignore" }
+  );
+
+  let failure: string | null = null;
+  const exited = new Promise<void>((resolve) => {
+    child.on("error", (err) => {
+      failure = `Could not run aria2: ${err.message}`;
+      resolve();
+    });
+    child.on("exit", () => {
+      failure ??= "aria2 stopped unexpectedly";
+      resolve();
+    });
+  });
+  void exited.then(() => {
+    daemon = null; // The next download starts a new one
+  });
+
+  const call = async <T>(method: string, ...params: unknown[]): Promise<T> => {
+    const response = await fetch(`http://127.0.0.1:${port}/jsonrpc`, {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "1",
+        method: `aria2.${method}`,
+        params: [`token:${secret}`, ...params],
+      }),
+      signal: AbortSignal.timeout(30_000),
+    }).catch((err: Error) => {
+      throw new Error(failure ?? `aria2 does not respond: ${err.message}`);
+    });
+    const { result, error } = (await response.json()) as {
+      result: T;
+      error?: { message: string };
+    };
+    if (error) throw new Error(error.message);
+    return result;
+  };
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await call("getVersion");
+      return { child, exited, call };
+    } catch (err) {
+      if (failure || attempt >= 100) {
+        child.kill();
+        throw failure ? new Error(failure) : err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
+async function getDaemon(): Promise<Daemon> {
+  daemon ??= launch().catch((err) => {
+    daemon = null;
+    throw err;
+  });
+  return daemon;
+}
+
+export interface TransferStatus {
+  state: "active" | "waiting" | "paused" | "error" | "complete" | "removed";
+  bytesDone: number;
+  bytesPerSecond: number;
+  error: string;
+}
+
+/** Start the download a metalink document describes. Returns its aria2 id. */
+export async function addTransfer(
+  metalink: string,
+  dir: string,
+  checkExisting: boolean
+): Promise<string> {
+  const { call } = await getDaemon();
+  const [gid] = await call<string[]>(
+    "addMetalink",
+    Buffer.from(metalink).toString("base64"),
+    { dir, "check-integrity": String(checkExisting) }
+  );
+  return gid;
+}
+
+export async function getTransfer(gid: string): Promise<TransferStatus> {
+  const { call } = await getDaemon();
+  const status = await call<Record<string, string>>("tellStatus", gid, [
+    "status",
+    "completedLength",
+    "verifiedLength", // Only present while an existing file is being checked
+    "downloadSpeed",
+    "errorCode",
+    "errorMessage",
+  ]);
+  return {
+    state: status.status as TransferStatus["state"],
+    bytesDone: Number(status.verifiedLength ?? status.completedLength),
+    bytesPerSecond: Number(status.downloadSpeed),
+    error: /^(No URI available|Invalid checksum)/.test(status.errorMessage)
+      ? "No mirror could provide an intact copy of the file. Try again later."
+      : status.errorMessage || `aria2 error ${status.errorCode}`,
+  };
+}
+
+/** Stop a transfer and wait until aria2 no longer touches its files */
+export async function removeTransfer(gid: string): Promise<void> {
+  const { call } = await getDaemon();
+  await call("forceRemove", gid).catch(() => {}); // Fails if it just finished
+  for (let i = 0; i < 100; i++) {
+    const { state } = await getTransfer(gid);
+    if (state !== "active" && state !== "waiting") break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await forgetTransfer(gid);
+}
+
+export async function forgetTransfer(gid: string): Promise<void> {
+  const { call } = await getDaemon();
+  await call("removeDownloadResult", gid).catch(() => {});
+}
+
+/** Apply a changed speed limit to running downloads */
+export async function applySpeedLimit(): Promise<void> {
+  if (!daemon) return; // Set on the next launch
+  const { call } = await daemon;
+  await call("changeGlobalOption", {
+    "max-overall-download-limit": speedLimit(),
+  });
+}
+
+/** Let aria2 save the state of its downloads and exit */
+export async function stopAria2(): Promise<void> {
+  const running = await daemon?.catch(() => null);
+  if (!running) return;
+  running.child.kill("SIGTERM");
+  const timeout = setTimeout(() => running.child.kill("SIGKILL"), 5000);
+  await running.exited;
+  clearTimeout(timeout);
+}

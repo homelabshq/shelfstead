@@ -9,6 +9,7 @@ import {
   type DownloadView,
 } from "../services/downloader.js";
 import { formatBytes, getDiskSpace } from "../services/disk.js";
+import { getDownloadHours, isDownloadTime } from "../services/download-hours.js";
 import { getSetting } from "../services/settings.js";
 
 const app = new Hono();
@@ -69,7 +70,7 @@ function DownloadCard({ download }: { download: DownloadView }) {
               </button>
             ) : (
               <button
-                class="btn btn-outline-secondary"
+                class="btn btn-outline-light"
                 hx-delete={`/downloads/${id}`}
                 hx-confirm={
                   status === "completed"
@@ -136,6 +137,8 @@ function DownloadList() {
     (d) => d.status === "downloading" || d.status === "queued"
   );
 
+  const hours = getDownloadHours();
+
   return (
     <div
       id="download-list"
@@ -144,6 +147,12 @@ function DownloadList() {
       hx-target="#download-list"
       hx-swap="outerHTML"
     >
+      {isActive && hours && !isDownloadTime() && (
+        <div class="alert alert-info">
+          Downloads run from {hours.from} to {hours.to}. You can change this in
+          the <a href="/settings">settings</a>.
+        </div>
+      )}
       {downloads.length === 0 ? (
         <div class="alert alert-secondary">
           No downloads. <a href="/browse">Browse the catalog</a> to start

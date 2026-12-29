@@ -23,3 +23,16 @@ export function parseZimName(fileNameOrUrl: string): ZimRelease {
     ? { series: match[1], release: match[2] }
     : { series: name, release: null };
 }
+
+const VARIANT_LABELS: Record<string, string> = {
+  maxi: "Complete, with pictures",
+  full: "Complete",
+  nopic: "Without pictures",
+  mini: "Introductions only",
+};
+
+/** Describes which variant of a book a file contains, e.g. for "..._nopic_2026-08.zim" */
+export function variantLabel(fileNameOrUrl: string): string | null {
+  const { series } = parseZimName(fileNameOrUrl);
+  return VARIANT_LABELS[series.slice(series.lastIndexOf("_") + 1)] ?? null;
+}

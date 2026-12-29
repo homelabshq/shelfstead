@@ -12,6 +12,9 @@ import { getCatalogStats } from "../services/catalog.js";
 import { processQueue } from "../services/downloader.js";
 import { scanLibrary } from "../services/library.js";
 import { refreshCatalog, scheduleCatalogSync } from "../services/scheduler.js";
+import { applySpeedLimit } from "../services/aria2.js";
+import { isValidTime } from "../services/download-hours.js";
+import { sendNotification } from "../services/notify.js";
 import { getDiskSpace, formatBytes } from "../services/disk.js";
 
 const app = new Hono();
@@ -97,6 +100,84 @@ async function SettingsPage({
                 </div>
 
                 <div class="mb-3">
+                  <label for="speedLimit" class="form-label">
+                    Speed Limit (MB/s)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    class="form-control"
+                    id="speedLimit"
+                    name="speedLimit"
+                    value={settings.speedLimit}
+                  />
+                  <div class="form-text">
+                    For all downloads together. 0 means no limit.
+                  </div>
+                </div>
+
+                <div class="mb-3">
+                  <label for="downloadFrom" class="form-label">
+                    Download Hours
+                  </label>
+                  <div class="d-flex align-items-center gap-2">
+                    <input
+                      type="time"
+                      class="form-control w-auto"
+                      id="downloadFrom"
+                      name="downloadFrom"
+                      value={settings.downloadFrom}
+                    />
+                    <span>to</span>
+                    <input
+                      type="time"
+                      class="form-control w-auto"
+                      name="downloadTo"
+                      aria-label="Download hours end"
+                      value={settings.downloadTo}
+                    />
+                  </div>
+                  <div class="form-text">
+                    Outside these hours, downloads wait and continue later.
+                    Leave both empty to download at any time. The server's time
+                    is now {new Date().toTimeString().slice(0, 5)}.
+                  </div>
+                </div>
+
+                <div class="mb-3">
+                  <label for="notifyUrl" class="form-label">
+                    Notifications
+                  </label>
+                  <input
+                    type="text"
+                    class="form-control"
+                    id="notifyUrl"
+                    name="notifyUrl"
+                    value={settings.notifyUrl}
+                    placeholder="Off"
+                  />
+                  <div class="form-text">
+                    Address of an <a href="https://ntfy.sh">ntfy</a> topic
+                    (e.g., https://ntfy.sh/my-secret-topic) to be told when a
+                    download finishes or fails.
+                    {settings.notifyUrl && !error && (
+                      <>
+                        {" "}
+                        <a
+                          href="#"
+                          hx-post="/settings/test-notification"
+                          hx-target="#notification-result"
+                        >
+                          Send a test
+                        </a>{" "}
+                        <span id="notification-result"></span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div class="mb-3">
                   <label for="catalogSyncInterval" class="form-label">
                     Catalog Sync Schedule
                   </label>
@@ -110,7 +191,7 @@ async function SettingsPage({
                   <div class="form-text">
                     Cron expression in the server's time zone (e.g., 0 0 * * *
                     for every day at midnight). Also checks your library for
-                    updates.
+                    updates and starts automatic ones.
                   </div>
                 </div>
 
@@ -236,6 +317,25 @@ async function validate(settings: AppSettings): Promise<string | null> {
     return "Simultaneous downloads has to be a number from 1 to 10.";
   }
 
+  if (!(Number(settings.speedLimit) >= 0 && Number(settings.speedLimit) <= 10000)) {
+    return "The speed limit has to be a number, or 0 for no limit.";
+  }
+
+  const { downloadFrom, downloadTo, notifyUrl } = settings;
+  if (
+    (downloadFrom || downloadTo) &&
+    !(isValidTime(downloadFrom) && isValidTime(downloadTo))
+  ) {
+    return "Download hours need both a start and an end time, or neither.";
+  }
+
+  if (
+    notifyUrl &&
+    (!/^https?:\/\//.test(notifyUrl) || !URL.canParse(notifyUrl))
+  ) {
+    return "The notification address has to start with http:// or https://.";
+  }
+
   if (!cron.validate(settings.catalogSyncInterval)) {
     return "The catalog sync schedule is not a valid cron expression.";
   }
@@ -261,10 +361,22 @@ app.post("/", async (c) => {
 
   saveSettings(settings);
   scheduleCatalogSync();
+  await applySpeedLimit();
   processQueue();
   await scanLibrary();
 
   return c.redirect("/settings");
+});
+
+app.post("/test-notification", async (c) => {
+  try {
+    await sendNotification("ZIM Library Manager", "Notifications are working.");
+    return c.html(<span class="text-success">Sent.</span>);
+  } catch (err) {
+    return c.html(
+      <span class="text-danger">Failed: {(err as Error).message}</span>
+    );
+  }
 });
 
 app.post("/sync", async (c) => {

@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
-import { getBookIcon, searchBooks, syncCatalogFromXml, getAvailableTags } from "../src/services/catalog.js";
+import { getBookIcon, getCatalogStats, groupVariants, searchBooks, syncCatalogFromXml, getAvailableTags } from "../src/services/catalog.js";
 import { deleteLocalZim, getLibraryStatusMap, getLocalLibrary, scanLibrary } from "../src/services/library.js";
-import { parseZimName } from "../src/services/zim-name.js";
+import { languageName } from "../src/services/languages.js";
+import { parseZimName, variantLabel } from "../src/services/zim-name.js";
 
 /** A file with just enough of a ZIM header to be recognized */
 function fakeZim(): Buffer {
@@ -128,4 +129,29 @@ test("a file that can't be deleted stays in the library", async () => {
   await rm(zim.filePath, { recursive: true });
   await deleteLocalZim(zim);
   assert.equal(getLocalLibrary().length, 0);
+});
+
+test("variants of a book are grouped, largest first", () => {
+  syncCatalogFromXml(
+    catalogXml([
+      { id: "mini", file: "w_mini_2026-01.zim", title: "Wiki", sizeKb: 1 },
+      { id: "maxi", file: "w_maxi_2026-01.zim", title: "Wiki", sizeKb: 9 },
+      { id: "french", file: "f_maxi_2026-01.zim", title: "Wiki", language: "fra" },
+    ])
+  );
+  assert.deepEqual(
+    groupVariants(searchBooks({})).map((g) => g.variants.map((b) => b.id)).sort(),
+    [["french"], ["maxi", "mini"]]
+  );
+  assert.equal(variantLabel("w_nopic_2026-01.zim"), "Without pictures");
+  assert.equal(variantLabel("w_all_2026-01.zim"), null);
+  assert.equal(languageName("fra"), "French");
+  assert.equal(languageName("pih"), "pih");
+});
+
+test("syncing again picks up changed entries and records the time", () => {
+  syncCatalogFromXml(catalogXml([{ id: "a", file: "a_2026-01.zim", title: "Old" }]));
+  syncCatalogFromXml(catalogXml([{ id: "a", file: "a_2026-01.zim", title: "New" }]));
+  assert.equal(searchBooks({})[0].title, "New");
+  assert.ok(Date.now() - getCatalogStats().lastSync!.getTime() < 5000);
 });

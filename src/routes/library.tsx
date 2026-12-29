@@ -7,21 +7,41 @@ import {
   deleteLocalZim,
   type LocalZimWithCatalog,
 } from "../services/library.js";
+import {
+  AUTO_UPDATE_MODES,
+  getAutoUpdateModes,
+  setAutoUpdateMode,
+  type AutoUpdateMode,
+} from "../services/auto-update.js";
 import { startDownload } from "../services/downloader.js";
+import { languageName } from "../services/languages.js";
+import { parseZimName, variantLabel } from "../services/zim-name.js";
 import { formatBytes } from "../services/disk.js";
 import { getSetting } from "../services/settings.js";
 import { getKiwixUrl } from "../services/kiwix-url.js";
 
 const app = new Hono();
 
+const MODE_LABELS: Record<AutoUpdateMode, string> = {
+  off: "Off",
+  keep: "On, keep old version",
+  replace: "On, delete old version",
+};
+
 function ZimCard({
   zim,
   kiwixServeUrl,
+  autoUpdate,
 }: {
   zim: LocalZimWithCatalog;
   kiwixServeUrl: string;
+  autoUpdate: AutoUpdateMode;
 }) {
   const book = zim.catalogInfo;
+  const variant = variantLabel(zim.fileName);
+  // Without a release in the name, there is no way to tell what is newer
+  const canUpdate =
+    book && !zim.isOldRelease && parseZimName(zim.fileName).release;
   const contentName = zim.fileName.replace(/\.zim$/i, "");
 
   return (
@@ -61,10 +81,16 @@ function ZimCard({
                   Size: {formatBytes(zim.fileSize ?? 0)}
                 </span>
                 {book?.language && (
-                  <span class="badge bg-secondary me-2">{book.language}</span>
+                  <span class="badge bg-secondary me-2">
+                    {book.language.split(",").map(languageName).join(", ")}
+                  </span>
                 )}
-                {book?.hasPictures && (
-                  <span class="badge bg-success me-2">pics</span>
+                {variant ? (
+                  <span class="badge bg-success me-2">{variant}</span>
+                ) : (
+                  book?.hasPictures && (
+                    <span class="badge bg-success me-2">pics</span>
+                  )
                 )}
                 {book?.hasVideos && (
                   <span class="badge bg-success me-2">vids</span>
@@ -75,6 +101,23 @@ function ZimCard({
                   </span>
                 ) : null}
               </div>
+              {canUpdate && (
+                <label class="small d-flex align-items-center gap-2 mt-2">
+                  <span class="text-nowrap">Automatic updates:</span>
+                  <select
+                    class="form-select form-select-sm w-auto"
+                    name="mode"
+                    hx-post={`/library/${zim.id}/auto-update`}
+                    hx-trigger="change"
+                  >
+                    {AUTO_UPDATE_MODES.map((mode) => (
+                      <option value={mode} selected={mode === autoUpdate}>
+                        {MODE_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
           </div>
           <div class="btn-group btn-group-sm">
@@ -82,7 +125,7 @@ function ZimCard({
               href={`${kiwixServeUrl}/viewer#${encodeURIComponent(contentName)}`}
               target="_blank"
               rel="noopener noreferrer"
-              class="btn btn-outline-primary"
+              class="btn btn-outline-info"
               title="Open in Kiwix-Serve"
             >
               View
@@ -91,7 +134,7 @@ function ZimCard({
               <button
                 class="btn btn-outline-info"
                 hx-post={`/library/${zim.id}/update`}
-                hx-confirm={`Download the latest version of ${book.title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is kept until you delete it.`}
+                hx-confirm={`Download the latest version of ${book.title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is ${autoUpdate === "replace" ? "deleted afterwards" : "kept until you delete it"}.`}
               >
                 Update
               </button>
@@ -114,6 +157,7 @@ function ZimCard({
 function LibraryView({ host }: { host: string | undefined }) {
   const zims = getLocalLibrary();
   const kiwixServeUrl = getKiwixUrl(host);
+  const autoUpdates = getAutoUpdateModes();
   const totalSize = zims.reduce((sum, zim) => sum + (zim.fileSize ?? 0), 0);
   const updateCount = zims.filter(
     (zim) => zim.hasUpdate && !zim.isOldRelease
@@ -142,7 +186,7 @@ function LibraryView({ host }: { host: string | undefined }) {
       </div>
 
       <div class="mb-3">
-        <button class="btn btn-outline-secondary btn-sm" hx-post="/library/scan">
+        <button class="btn btn-outline-light btn-sm" hx-post="/library/scan">
           Rescan Library
         </button>
       </div>
@@ -167,7 +211,15 @@ function LibraryView({ host }: { host: string | undefined }) {
           download some content.
         </div>
       ) : (
-        zims.map((zim) => <ZimCard zim={zim} kiwixServeUrl={kiwixServeUrl} />)
+        zims.map((zim) => (
+          <ZimCard
+            zim={zim}
+            kiwixServeUrl={kiwixServeUrl}
+            autoUpdate={
+              autoUpdates.get(parseZimName(zim.fileName).series) ?? "off"
+            }
+          />
+        ))
       )}
     </div>
   );
@@ -194,6 +246,17 @@ app.post("/:id/update", async (c) => {
   await startDownload(zim.bookId);
   c.header("HX-Redirect", "/downloads");
   return c.body(null, 204);
+});
+
+app.post("/:id/auto-update", async (c) => {
+  const zim = getLocalZim(Number(c.req.param("id")));
+  const { mode } = await c.req.parseBody();
+  if (!zim) return c.text("ZIM file not found", 404);
+  if (!AUTO_UPDATE_MODES.includes(mode as AutoUpdateMode)) {
+    return c.text("Unknown update mode", 400);
+  }
+  setAutoUpdateMode(parseZimName(zim.fileName).series, mode as AutoUpdateMode);
+  return c.html(<LibraryView host={c.req.header("host")} />);
 });
 
 app.delete("/:id", async (c) => {

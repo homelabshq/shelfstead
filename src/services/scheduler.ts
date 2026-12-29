@@ -1,5 +1,7 @@
 import cron, { type ScheduledTask } from "node-cron";
 import { getCatalogStats, syncCatalog } from "./catalog.js";
+import { startAutoUpdates } from "./auto-update.js";
+import { processQueue } from "./downloader.js";
 import { scanLibrary } from "./library.js";
 import { getSetting } from "./settings.js";
 
@@ -7,15 +9,19 @@ let running: Promise<number> | null = null;
 let task: ScheduledTask | null = null;
 
 /**
- * Fetch the catalog, then rescan so update badges reflect the new releases.
+ * Fetch the catalog, rescan so update badges reflect the new releases, and
+ * start automatic updates.
  * Calls made while a sync is running share its result.
  */
 export function refreshCatalog(): Promise<number> {
   running ??= (async () => {
     const count = await syncCatalog();
-    await scanLibrary().catch((err) =>
-      console.error("Could not scan the library:", err)
-    );
+    try {
+      await scanLibrary();
+      await startAutoUpdates();
+    } catch (err) {
+      console.error("Could not update the library:", err);
+    }
     return count;
   })().finally(() => {
     running = null;
@@ -42,4 +48,9 @@ export function scheduleCatalogSync(): void {
 
 export function syncIfEmpty(): void {
   if (getCatalogStats().totalBooks === 0) refreshInBackground();
+}
+
+/** Start and stop downloads when the configured download hours begin and end */
+export function watchDownloadHours(): void {
+  cron.schedule("* * * * *", processQueue);
 }

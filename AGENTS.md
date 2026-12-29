@@ -16,7 +16,7 @@ This file provides guidance for AI coding agents working with this codebase.
 | Frontend | [HTMX](https://htmx.org/) |
 | Styling | Bootstrap 5 (Bootswatch Darkly theme) |
 | Database | SQLite with [Drizzle ORM](https://orm.drizzle.team/) |
-| Downloads | wget (system dependency) |
+| Downloads | aria2 (system dependency) |
 
 ## Project Structure
 
@@ -36,7 +36,14 @@ src/
 │   └── settings.tsx       # App configuration
 └── services/
     ├── catalog.ts         # Kiwix catalog sync & search
-    ├── downloader.ts      # wget process wrapper
+    ├── catalog-parser.ts  # Fetches and parses the Kiwix XML
+    ├── catalog-worker.ts  # Runs the parser off the main thread
+    ├── downloader.ts      # Download queue
+    ├── aria2.ts           # Runs aria2 and talks to it over RPC
+    ├── download-hours.ts  # When downloads may run
+    ├── auto-update.ts     # Automatic updates per book
+    ├── notify.ts          # ntfy notifications
+    ├── languages.ts       # Language names
     ├── disk.ts            # Disk space utilities
     ├── library.ts         # Local file scanner, update detection
     ├── kiwix-library.ts   # Writes the library file kiwix-serve monitors
@@ -52,11 +59,11 @@ src/
 
 2. **Service Layer**: Business logic lives in `src/services/`, keeping route handlers thin.
 
-3. **wget Process Management**: A queue in `downloader.ts` spawns wget, writing to `<name>.zim.part` and renaming when complete. Pause stops wget and keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start.
+3. **Downloads**: A queue in `downloader.ts` hands files to one aria2 process, which writes to `<name>.zim.part` (progress in `.part.aria2`) and verifies checksums; the file is renamed when complete. The file size says nothing about progress because pieces arrive out of order. Pause keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start.
 
 4. **Routes as Sub-Apps**: Each route file exports a Hono app mounted on the main server.
 
-5. **In-Memory Catalog**: `catalog.ts` keeps the catalog (without icons) in memory for searching and filtering. Every sync resets it.
+5. **In-Memory Catalog**: `catalog.ts` keeps the catalog (without icons) in memory for searching and filtering. Every sync resets it and writes only new and changed entries.
 
 6. **Release Matching**: Kiwix ids change with every release and names are shared between variants, so files are matched to catalog entries by file name without the date (`parseZimName`).
 
@@ -75,11 +82,12 @@ src/
 
 ## Database Schema
 
-Four tables defined in `src/db/schema.ts`:
+Five tables defined in `src/db/schema.ts`:
 
 - **settings** - Key-value store for app configuration
 - **catalog_books** - Cached Kiwix catalog entries (id, title, language, size, url, tags, etc.)
 - **downloads** - Download queue with status, progress, file path
+- **auto_updates** - Books (by series) with automatic updates
 - **local_zims** - Discovered local ZIM files with update tracking
 
 ## Important Files

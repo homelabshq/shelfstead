@@ -55,6 +55,12 @@ export const localZims = sqliteTable("local_zims", {
   lastChecked: integer("last_checked", { mode: "timestamp" }),
 });
 
+// Books whose new releases are downloaded automatically
+export const autoUpdates = sqliteTable("auto_updates", {
+  series: text("series").primaryKey(), // File name without release, see zim-name.ts
+  deleteOld: integer("delete_old", { mode: "boolean" }).notNull(),
+});
+
 // Type exports
 export type Setting = typeof settings.$inferSelect;
 export type NewSetting = typeof settings.$inferInsert;

@@ -12,9 +12,11 @@ Download Wikipedia, Stack Exchange, Project Gutenberg and thousands of other sit
 
 - Search the Kiwix catalog by text, language, category and tag
 - Download queue with progress, speed, pause, resume and cancel
-- Picks the fastest mirror for large files, and tries others if one fails
+- Downloads from several mirrors at once, checks the data against the checksums from Kiwix and repairs damaged parts
 - Interrupted downloads continue after a restart or power cut
-- Shows which of your files have a newer release
+- Shows which of your files have a newer release, and can update them automatically
+- Speed limit and download hours, for example only at night
+- Notifications on your phone when a download finishes or fails
 - New downloads appear in kiwix-serve without restarting it
 
 ## Installation
@@ -75,13 +77,13 @@ Both start again automatically when the server reboots.
 3. Follow the progress on the **Downloads** page.
 4. When it is finished, open **Library** and click **View** to read it.
 
-Many books come in several variants with the same title. The name below the title tells them apart:
+Many books come in several variants, which differ a lot in size:
 
-| Name contains | Content |
-|---------------|---------|
-| `maxi` | Complete articles with pictures |
-| `nopic` | Complete articles without pictures |
-| `mini` | Only the introduction and infobox of each article |
+| Variant | Content | In the file name |
+|---------|---------|------------------|
+| Complete, with pictures | Complete articles with pictures | `maxi` |
+| Without pictures | Complete articles without pictures | `nopic` |
+| Introductions only | The introduction and infobox of each article | `mini` |
 
 ## Configuration
 
@@ -114,7 +116,10 @@ The folder has to exist and belong to the user from `PUID`.
 | Download Folder | `/app/zim-files` | Folder inside the container. Leave it as it is and use `ZIM_DIR` instead |
 | Kiwix-Serve URL | automatic | Same as `KIWIX_SERVE_URL` |
 | Simultaneous Downloads | `2` | Further downloads wait in the queue |
-| Catalog Sync Schedule | `0 0 * * *` | When to refresh the catalog and check for updates, as a [cron expression](https://crontab.guru). The default is every day at midnight |
+| Speed Limit | `0` | In MB/s, for all downloads together. 0 means no limit |
+| Download Hours | always | For example 01:00 to 07:00. Outside these hours, downloads wait and continue later |
+| Notifications | off | Address of an [ntfy](https://ntfy.sh) topic, see [Notifications](#notifications) |
+| Catalog Sync Schedule | `0 0 * * *` | When to refresh the catalog, check for updates and start automatic ones, as a [cron expression](https://crontab.guru). The default is every day at midnight |
 
 A Kiwix-Serve URL saved here is used instead of the one from the `.env` file.
 
@@ -142,11 +147,29 @@ If you use a reverse proxy or HTTPS, kiwix-serve usually has an address of its o
 
 When Kiwix publishes a newer release, the book gets an **Update Available** badge. **Update** downloads the new release next to the old one, so you need space for both. The old file is then marked **Old Version** and stays until you delete it.
 
-Updates are never downloaded without you clicking the button.
+To have this done for you, choose one of these under **Automatic updates** in the library:
+
+| Choice | What happens |
+|--------|--------------|
+| Off | Nothing is downloaded unless you click **Update** |
+| On, keep old version | New releases are downloaded when the catalog is synced. You delete old versions yourself |
+| On, delete old version | The same, but older versions of the book are deleted once the new file is complete and checked. This also applies if you click **Update** yourself |
+
+The setting is remembered per book and variant. If you pause or cancel an automatic update, it is not started again.
 
 ### Adding ZIM files you already have
 
 Copy them into the `zim-files` folder, then click **Rescan Library** on the Library page. Keep the original file names, because updates are recognized by them.
+
+### Notifications
+
+The app can tell you when a download finishes or fails, using the free app [ntfy](https://ntfy.sh):
+
+1. Install ntfy on your phone and subscribe to a topic. Pick a name nobody can guess, because everyone who knows it can read the messages.
+2. Enter the address on the settings page, for example `https://ntfy.sh/my-secret-topic`, and save.
+3. Click **Send a test**.
+
+If you run your own ntfy server, use its address instead.
 
 ## Maintenance
 
@@ -209,7 +232,13 @@ The app counts the space all running and queued downloads still need, plus 1 GB.
 It was replaced by a newer one. Sync the catalog on the settings page and download the book again.
 
 **A download is slow**
-Pause and resume it. For large files this compares the mirrors again.
+Check the speed limit on the settings page. Otherwise it depends on your connection and on how busy the Kiwix mirrors are. Downloading fewer files at the same time gives each one more speed.
+
+**A download doesn't start**
+It waits if other downloads are running or if it is outside the download hours. The Downloads page tells you about the latter. Set `TZ` in the `.env` file if the hours are off.
+
+**"No mirror could provide an intact copy of the file"**
+The mirrors are unreachable or their copy is damaged. Click **Retry** later; what is already downloaded and correct is kept.
 
 **Something else?**
 Look at the logs with `docker compose logs zim-library-manager` and [open an issue](https://github.com/homelabshq/zim-library-manager/issues).
