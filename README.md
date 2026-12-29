@@ -37,7 +37,7 @@ Create them yourself as shown. Otherwise Docker creates them as root and the app
 ### 2. Download the compose file
 
 ```bash
-curl -o docker-compose.yml https://raw.githubusercontent.com/homelabshq/zim-library-manager/main/docker-compose.example.yml
+curl -O https://raw.githubusercontent.com/homelabshq/zim-library-manager/main/docker-compose.yml
 ```
 
 ### 3. Create the settings file
