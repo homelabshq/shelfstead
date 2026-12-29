@@ -23,8 +23,9 @@ export function formatMonth(date: string): string {
   });
 }
 
-/** "about 5 min", "2 h 10 min" or "1 d 4 h" */
+/** "40 s", "5 min", "2 h 10 min" or "1 d 4 h" */
 export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(Math.ceil(seconds), 1)} s`;
   const minutes = Math.ceil(seconds / 60);
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);

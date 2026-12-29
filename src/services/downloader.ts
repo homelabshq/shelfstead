@@ -7,14 +7,16 @@ import {
 } from "../db/index.js";
 import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { existsSync, renameSync, statSync } from "fs";
-import { mkdir, rename, rm, stat } from "fs/promises";
+import { link, rename, rm, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { setTimeout as sleep } from "timers/promises";
 import { XMLParser } from "fast-xml-parser";
 import { escapeXml } from "./xml.js";
 import { getSetting } from "./settings.js";
 import { formatBytes, getDiskSpace, hasEnoughSpace } from "./disk.js";
-import { getBookById } from "./catalog.js";
+import { bookColumns, getBookById, isLinkedBook, LINK_PREFIX } from "./catalog.js";
+import { getLinkInfo } from "./link-info.js";
+import { isIntactZim } from "./zim-file.js";
 import { scanLibrary } from "./library.js";
 import {
   addTransfer,
@@ -38,6 +40,8 @@ interface Job {
   finished: Promise<void>;
   bytesDone: number;
   bytesPerSecond: number;
+  /** Set while the complete file is being checked: how far that is */
+  bytesChecked: number | null;
 }
 
 // Downloads this process is working on, by download id
@@ -61,11 +65,43 @@ function getDownload(id: number): Download | undefined {
   return db.select().from(downloads).where(eq(downloads.id, id)).get();
 }
 
-interface Meta4File {
+export interface DownloadInfo {
   fileName: string;
   size: number | null;
   /** Metalink document for aria2, which saves to the partial file name */
   metalink: string;
+  /** Whether aria2 can tell if the file is intact */
+  hasChecksum: boolean;
+}
+
+interface MetalinkParts {
+  fileName: string;
+  size: number | null;
+  hashes: { type: string; value: string }[];
+  /** <pieces> element, as is */
+  pieces: string;
+  urls: { priority: number; url: string }[];
+}
+
+function createDownloadInfo(parts: MetalinkParts): DownloadInfo {
+  const { fileName, size, hashes, pieces, urls } = parts;
+  const metalink = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<metalink xmlns="urn:ietf:params:xml:ns:metalink">',
+    `<file name="${escapeXml(partialPath(fileName))}">`,
+    size ? `<size>${size}</size>` : "",
+    ...hashes.map(
+      ({ type, value }) =>
+        `<hash type="${escapeXml(type)}">${escapeXml(value)}</hash>`
+    ),
+    pieces,
+    ...urls.map(
+      ({ priority, url }) => `<url priority="${priority}">${escapeXml(url)}</url>`
+    ),
+    "</file>",
+    "</metalink>",
+  ].join("\n");
+  return { fileName, size, metalink, hasChecksum: hashes.length > 0 };
 }
 
 interface Meta4Xml {
@@ -83,7 +119,7 @@ interface Meta4Xml {
  * Read a meta4 file and rebuild it with only what we want aria2 to use:
  * checksums and web mirrors, saved under a file name we control.
  */
-export function parseMeta4(xml: string): Meta4File {
+export function parseMeta4(xml: string): DownloadInfo {
   // Checksums per piece let aria2 repair damage without starting over. Large
   // files have tens of thousands, so they are passed on without parsing them.
   const pieces = xml.match(/<pieces [^]*?<\/pieces>/)?.[0] ?? "";
@@ -110,29 +146,22 @@ export function parseMeta4(xml: string): Meta4File {
     throw new Error("Kiwix returned an invalid download description");
   }
 
-  const size = Number(text(file.size)) || null;
-  const metalink = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<metalink xmlns="urn:ietf:params:xml:ns:metalink">',
-    `<file name="${escapeXml(partialPath(fileName))}">`,
-    size ? `<size>${size}</size>` : "",
-    ...(file.hash ?? []).map(
-      (hash) =>
-        `<hash type="${escapeXml(hash["@_type"])}">${escapeXml(hash["#text"])}</hash>`
-    ),
-    isPlain ? pieces : "",
-    ...urls.map(
-      (url) =>
-        `<url priority="${Number(url["@_priority"]) || 99}">${escapeXml(url["#text"])}</url>`
-    ),
-    "</file>",
-    "</metalink>",
-  ].join("\n");
-
-  return { fileName, size, metalink };
+  return createDownloadInfo({
+    fileName,
+    size: Number(text(file.size)) || null,
+    hashes: (file.hash ?? []).map((hash) => ({
+      type: hash["@_type"],
+      value: hash["#text"],
+    })),
+    pieces: isPlain ? pieces : "",
+    urls: urls.map((url) => ({
+      priority: Number(url["@_priority"]) || 99,
+      url: url["#text"],
+    })),
+  });
 }
 
-async function fetchMeta4(url: string): Promise<Meta4File> {
+async function fetchMeta4(url: string): Promise<DownloadInfo> {
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (response.status === 404) {
     throw new Error(
@@ -145,6 +174,20 @@ async function fetchMeta4(url: string): Promise<Meta4File> {
     );
   }
   return parseMeta4(await response.text());
+}
+
+/** Find out how to download the file behind a catalog entry or a link */
+export async function getDownloadInfo(url: string): Promise<DownloadInfo> {
+  if (new URL(url).pathname.endsWith(".meta4")) return fetchMeta4(url);
+
+  const { fileName, size, sha1 } = await getLinkInfo(url);
+  return createDownloadInfo({
+    fileName,
+    size,
+    hashes: sha1 ? [{ type: "sha-1", value: sha1 }] : [],
+    pieces: "",
+    urls: [{ priority: 1, url }],
+  });
 }
 
 /** While a download runs, its progress is only kept in memory */
@@ -260,6 +303,7 @@ export function processQueue(): void {
       finished: Promise.resolve(),
       bytesDone: 0,
       bytesPerSecond: 0,
+      bytesChecked: null,
     };
     activeJobs.set(download.id, job);
     updateDownload(download.id, { status: "downloading" });
@@ -271,7 +315,7 @@ export function processQueue(): void {
         updateDownload(download.id, {
           status: "failed",
           error: err.message,
-          bytesDownloaded: getBytesDone(download),
+          bytesDownloaded: getBytesDone(getDownload(download.id) ?? download),
         });
         const title = getBookById(download.bookId ?? "")?.title ?? "Unknown Book";
         notify("Download failed", `${title}: ${err.message}`);
@@ -296,47 +340,127 @@ async function runDownload(download: Download, job: Job): Promise<void> {
   const book = download.bookId ? getBookById(download.bookId) : undefined;
   if (!book?.url) throw new Error("This book is no longer in the catalog");
 
-  const meta4 = await fetchMeta4(book.url);
+  const info = await getDownloadInfo(book.url);
   if (signal.aborted) return;
 
   // Continue where the partial file is, even if the download folder has changed
   const filePath =
-    download.filePath && basename(download.filePath) === meta4.fileName
+    download.filePath && basename(download.filePath) === info.fileName
       ? download.filePath
-      : join(getSetting("downloadFolder"), meta4.fileName);
+      : join(getSetting("downloadFolder"), info.fileName);
+  // Links can lead to different files of the same name
+  const isTaken = db
+    .select({ id: downloads.id })
+    .from(downloads)
+    .where(
+      and(
+        eq(downloads.filePath, filePath),
+        ne(downloads.id, download.id),
+        ne(downloads.status, "completed")
+      )
+    )
+    .get();
+  if (isTaken) {
+    throw new Error(`There is already a download of a file named ${info.fileName}`);
+  }
+  // The names of linked files are up to others, so never replace anything
+  const isLinked = isLinkedBook(book);
+  if (isLinked && existsSync(filePath)) {
+    throw new Error(`There is already a file named ${info.fileName}`);
+  }
+
+  // A link can lead to another file than when the partial one was started
+  const sizeInKb = Math.ceil((info.size ?? 0) / 1024);
+  const hasChanged = isLinked && sizeInKb !== book.size;
+  if (hasChanged) {
+    db.update(catalogBooks)
+      .set({ size: sizeInKb })
+      .where(eq(catalogBooks.id, book.id))
+      .run();
+  }
+  if (download.filePath && (hasChanged || download.filePath !== filePath)) {
+    await deletePartial(download);
+  }
+
   const partial = partialPath(filePath);
   updateDownload(download.id, {
     filePath,
-    totalBytes: meta4.size ?? download.totalBytes,
+    totalBytes: info.size ?? download.totalBytes,
   });
 
-  console.log(`Downloading ${meta4.fileName}`);
-  await transfer(meta4.metalink, filePath, job);
-  if (signal.aborted) return;
+  // aria2 deletes its control file when the transfer is complete. It can't
+  // continue without one if there is no checksum to compare the file with.
+  let isTransferred = false;
+  if (!info.hasChecksum && existsSync(partial) && !existsSync(controlPath(filePath))) {
+    isTransferred = fileSize(partial) === info.size;
+    if (!isTransferred) await deletePartial({ ...download, filePath });
+  }
+
+  if (!isTransferred) {
+    console.log(`Downloading ${info.fileName}`);
+    await transfer(info.metalink, filePath, job);
+    if (signal.aborted) return;
+  }
 
   const { size } = await stat(partial);
-  if (meta4.size && size !== meta4.size) {
+  if (info.size && size !== info.size) {
     throw new Error(
-      `Downloaded file has the wrong size (${size} instead of ${meta4.size} bytes)`
+      `Downloaded file has the wrong size (${size} instead of ${info.size} bytes)`
     );
   }
 
-  await rename(partial, filePath);
+  if (!info.hasChecksum) {
+    const isIntact = await isIntactZim(partial, signal, (bytesDone) => {
+      job.bytesChecked = bytesDone;
+    });
+    if (signal.aborted) return;
+    if (!isIntact) {
+      await deletePartial({ ...download, filePath });
+      // Whatever gets that name from now on isn't ours
+      updateDownload(download.id, { filePath: null });
+      job.bytesDone = 0;
+      throw new Error("The downloaded file is damaged. Try again to start over.");
+    }
+  }
+
+  if (isLinked) {
+    await moveWithoutReplacing(partial, filePath);
+  } else {
+    await rename(partial, filePath);
+  }
   await rm(controlPath(filePath), { force: true });
   updateDownload(download.id, {
     status: "completed",
     bytesDownloaded: size,
     completedAt: new Date(),
   });
-  console.log(`Finished ${meta4.fileName}`);
+  console.log(`Finished ${info.fileName}`);
   notify("Download finished", `${book.title} (${formatBytes(size)})`);
 
   try {
     await scanLibrary();
-    for (const listener of completedListeners) await listener(meta4.fileName);
+    // A linked file must not make automatic updates delete anything
+    if (isLinked) return;
+    for (const listener of completedListeners) await listener(info.fileName);
   } catch (err) {
     console.error("Could not update the library:", err);
   }
+}
+
+/** Rename a file, but fail if there is one of the new name by now */
+async function moveWithoutReplacing(from: string, to: string): Promise<void> {
+  const alreadyThere = `There is already a file named ${basename(to)}`;
+  try {
+    await link(from, to);
+  } catch (err) {
+    // Some network and USB drives don't support hard links
+    if ((err as NodeJS.ErrnoException).code === "EEXIST" || existsSync(to)) {
+      throw new Error(alreadyThere);
+    }
+    await rename(from, to);
+    return;
+  }
+  await rm(from);
 }
 
 /** Have aria2 download a file. Returns when it is complete or the job aborted. */
@@ -358,7 +482,12 @@ async function transfer(
     if (signal.aborted) return removeTransfer(gid);
 
     status = await getTransfer(gid);
-    job.bytesDone = status.bytesDone;
+    if (status.isChecking) {
+      job.bytesChecked = status.bytesDone;
+    } else {
+      job.bytesChecked = null;
+      job.bytesDone = status.bytesDone;
+    }
     job.bytesPerSecond = status.bytesPerSecond;
   } while (status.state === "active" || status.state === "waiting");
 
@@ -393,13 +522,18 @@ export async function resumeDownload(id: number): Promise<void> {
   }
 }
 
+/** Delete what has been downloaded so far */
+async function deletePartial({ id, filePath }: Download): Promise<void> {
+  if (!filePath) return;
+  await rm(partialPath(filePath), { force: true });
+  await rm(controlPath(filePath), { force: true });
+  updateDownload(id, { bytesDownloaded: 0 });
+}
+
 async function discardPartial(download: Download): Promise<void> {
   // aria2 writes its control file one last time when it stops
   await activeJobs.get(download.id)?.finished;
-  if (download.filePath && download.status !== "completed") {
-    await rm(partialPath(download.filePath), { force: true });
-    await rm(controlPath(download.filePath), { force: true });
-  }
+  if (download.status !== "completed") await deletePartial(download);
 }
 
 /** Stop a download and delete its partial file */
@@ -435,11 +569,12 @@ export function resumeInterruptedDownloads(): void {
     .where(ne(downloads.status, "completed"))
     .all();
 
-  for (const { filePath, totalBytes } of unfinished) {
+  for (const { bookId, filePath, totalBytes } of unfinished) {
     // Older versions downloaded straight to the final name. The size check
     // keeps a complete file from being mistaken for one of those.
     if (
       filePath &&
+      !bookId?.startsWith(LINK_PREFIX) && // Never existed in those versions
       existsSync(filePath) &&
       !existsSync(partialPath(filePath)) &&
       fileSize(filePath) < (totalBytes ?? 0) - 1024
@@ -466,24 +601,40 @@ export async function stopAllDownloads(): Promise<void> {
 
 export interface DownloadView extends Download {
   title: string;
+  hasIcon: boolean;
+  /** The percentage is about checking the file instead of downloading it */
+  isChecking: boolean;
   percentage: number;
   bytesPerSecond: number | null;
   secondsLeft: number | null;
 }
 
-function toView(download: Download, title: string | null): DownloadView {
+const viewColumns = {
+  download: downloads,
+  title: catalogBooks.title,
+  hasIcon: bookColumns.hasIcon,
+};
+
+function toView(row: {
+  download: Download;
+  title: string | null;
+  hasIcon: number;
+}): DownloadView {
+  const { download, title } = row;
+  const job =
+    download.status === "downloading" ? activeJobs.get(download.id) : undefined;
   const total = download.totalBytes ?? 0;
   const done = getBytesDone(download);
-  const speed =
-    download.status === "downloading"
-      ? (activeJobs.get(download.id)?.bytesPerSecond ?? 0)
-      : 0;
+  const checked = job?.bytesChecked ?? null;
+  const speed = job?.bytesPerSecond ?? 0;
 
   return {
     ...download,
     title: title ?? "Unknown Book",
+    hasIcon: Boolean(row.hasIcon),
+    isChecking: checked !== null,
     bytesDownloaded: done,
-    percentage: total > 0 ? Math.min((done / total) * 100, 100) : 0,
+    percentage: total > 0 ? Math.min(((checked ?? done) / total) * 100, 100) : 0,
     bytesPerSecond: speed > 0 ? speed : null,
     secondsLeft: speed > 0 && total > 0 ? Math.max(total - done, 0) / speed : null,
   };
@@ -492,12 +643,12 @@ function toView(download: Download, title: string | null): DownloadView {
 /** All downloads, newest first */
 export function getDownloads(): DownloadView[] {
   return db
-    .select({ download: downloads, title: catalogBooks.title })
+    .select(viewColumns)
     .from(downloads)
     .leftJoin(catalogBooks, eq(downloads.bookId, catalogBooks.id))
     .orderBy(desc(downloads.startedAt), desc(downloads.id))
     .all()
-    .map(({ download, title }) => toView(download, title));
+    .map(toView);
 }
 
 /** Downloads that are running, waiting or paused */
@@ -512,10 +663,10 @@ export function countActiveDownloads(): number {
 
 export function getDownloadByBookId(bookId: string): DownloadView | null {
   const row = db
-    .select({ download: downloads, title: catalogBooks.title })
+    .select(viewColumns)
     .from(downloads)
     .leftJoin(catalogBooks, eq(downloads.bookId, catalogBooks.id))
     .where(eq(downloads.bookId, bookId))
     .get();
-  return row ? toView(row.download, row.title) : null;
+  return row ? toView(row) : null;
 }

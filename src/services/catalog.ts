@@ -21,6 +21,15 @@ import {
 } from "./search.js";
 import { getTopic, OTHER_TOPIC, topicKeywords } from "./topics.js";
 
+/**
+ * Books from a link instead of the catalog have an id with this prefix. They
+ * have no sync time, so they count as outdated and searches don't show them.
+ */
+export const LINK_PREFIX = "link:";
+
+export const isLinkedBook = (book: { id: string }) =>
+  book.id.startsWith(LINK_PREFIX);
+
 const LAST_SYNC_KEY = "lastCatalogSync";
 
 /**

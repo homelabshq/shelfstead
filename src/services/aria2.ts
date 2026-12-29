@@ -123,6 +123,8 @@ export interface TransferStatus {
   state: "active" | "waiting" | "paused" | "error" | "complete" | "removed";
   bytesDone: number;
   bytesPerSecond: number;
+  /** Comparing the file with its checksum, bytesDone tells how far */
+  isChecking: boolean;
   error: string;
 }
 
@@ -146,7 +148,7 @@ export async function getTransfer(gid: string): Promise<TransferStatus> {
   const status = await call<Record<string, string>>("tellStatus", gid, [
     "status",
     "completedLength",
-    "verifiedLength", // Only present while an existing file is being checked
+    "verifiedLength", // Only present while the file is being checked
     "downloadSpeed",
     "errorCode",
     "errorMessage",
@@ -155,7 +157,10 @@ export async function getTransfer(gid: string): Promise<TransferStatus> {
     state: status.status as TransferStatus["state"],
     bytesDone: Number(status.verifiedLength ?? status.completedLength),
     bytesPerSecond: Number(status.downloadSpeed),
-    error: /^(No URI available|Invalid checksum)/.test(status.errorMessage)
+    isChecking: status.verifiedLength !== undefined,
+    error:
+      status.errorCode === "32" || // Checksum error
+      /^(No URI available|Invalid checksum)/.test(status.errorMessage)
       ? "No mirror could provide an intact copy of the file. Try again later."
       : status.errorMessage || `aria2 error ${status.errorCode}`,
   };

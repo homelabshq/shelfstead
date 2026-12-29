@@ -10,6 +10,8 @@
   --accent: #0b6e66;
   --accent-hover: #095952;
   --accent-soft: #d9efec;
+  --accent-text: #084f49;
+  --accent-ring: rgb(11 110 102 / 22%);
   --on-accent: #ffffff;
   --warn: #8a5300;
   --warn-soft: #fdf0d8;
@@ -31,6 +33,8 @@
     --accent: #5cc9bd;
     --accent-hover: #7ad8cd;
     --accent-soft: #1d3d3b;
+    --accent-text: #8fe3d9;
+    --accent-ring: rgb(92 201 189 / 28%);
     --on-accent: #07231f;
     --warn: #f2be6a;
     --warn-soft: #3a2d15;
@@ -102,6 +106,15 @@ a {
 
 /* Page frame */
 
+/* What gets the focus must not end up behind the bars at the bottom */
+html {
+  scroll-padding-bottom: 20px;
+}
+
+html:has(.save-bar) {
+  scroll-padding-bottom: 90px;
+}
+
 .container {
   max-width: 1160px;
   margin: 0 auto;
@@ -130,16 +143,15 @@ a {
   text-decoration: none;
 }
 
-.brand svg {
-  color: var(--accent);
-}
-
 .topbar nav {
   display: flex;
   gap: 4px;
 }
 
 .topbar nav a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   border-radius: 8px;
   color: var(--muted);
@@ -155,13 +167,12 @@ a {
 
 .topbar nav a[aria-current] {
   background: var(--accent-soft);
-  color: var(--text);
+  color: var(--accent-text);
 }
 
 .count {
   display: inline-block;
   min-width: 20px;
-  margin-left: 6px;
   padding: 0 6px;
   border-radius: 10px;
   background: var(--accent);
@@ -198,27 +209,43 @@ main.container {
 
 /* Controls */
 
+.icon {
+  flex: none;
+}
+
 .button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 38px;
-  padding: 6px 14px;
-  border: 1px solid var(--field-border);
-  border-radius: 8px;
-  background: transparent;
+  min-height: 40px;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
   color: var(--text);
   font: inherit;
   font-size: 0.9375rem;
   font-weight: 600;
+  line-height: 1.3;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 120ms, border-color 120ms, transform 80ms;
+}
+
+.button .icon {
+  margin-left: -2px;
 }
 
 .button:hover {
+  border-color: var(--field-border);
   background: var(--raised);
+}
+
+.button:active {
+  transform: translateY(1px);
 }
 
 .button.primary {
@@ -231,13 +258,39 @@ main.container {
   background: var(--accent-hover);
 }
 
+/* For actions that repeat on every entry of a list */
+.button.soft {
+  border-color: transparent;
+  background: var(--accent-soft);
+  box-shadow: none;
+  color: var(--accent-text);
+}
+
+.button.soft:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.button.quiet,
 .button.danger {
   border-color: transparent;
-  color: var(--danger);
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+
+.button.quiet:hover {
+  background: var(--raised);
+  color: var(--text);
 }
 
 .button.danger:hover {
   background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.button .size {
+  font-weight: 400;
 }
 
 .button:disabled {
@@ -253,14 +306,90 @@ main.container {
 
 input,
 select {
-  min-height: 38px;
-  padding: 6px 10px;
+  min-height: 40px;
+  padding: 7px 12px;
   border: 1px solid var(--field-border);
-  border-radius: 8px;
-  background: var(--surface);
+  border-radius: 9px;
+  background-color: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: 0.9375rem;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+
+input:hover,
+select:hover {
+  border-color: var(--muted);
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+select {
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%237b8a93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  appearance: none;
+}
+
+/* Style the open list too where browsers allow it. Phones keep their own. */
+@supports (appearance: base-select) {
+  @media (hover: hover) and (pointer: fine) {
+    select,
+    ::picker(select) {
+      appearance: base-select;
+    }
+
+    select {
+      align-items: center;
+    }
+
+    select::picker-icon {
+      display: none;
+    }
+
+    ::picker(select) {
+      max-height: 380px;
+      margin: 6px 0;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: 0 12px 32px rgb(8 20 26 / 22%);
+      color: var(--text);
+    }
+
+    option {
+      min-height: 0;
+      padding: 8px 10px;
+      border-radius: 7px;
+    }
+
+    option:hover,
+    option:focus-visible {
+      background: var(--raised);
+      outline: none;
+    }
+
+    option:checked {
+      background: var(--accent-soft);
+      font-weight: 600;
+    }
+
+    option::checkmark {
+      order: 1;
+      margin-left: auto;
+      padding-left: 12px;
+      color: var(--accent);
+    }
+  }
 }
 
 input::placeholder {
@@ -341,7 +470,9 @@ progress.paused::-moz-progress-bar {
 }
 
 .tag {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 1px 8px;
   border-radius: 6px;
   background: var(--raised);
@@ -351,6 +482,7 @@ progress.paused::-moz-progress-bar {
 
 .tag.good {
   background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .tag.warn {
@@ -377,7 +509,7 @@ progress.paused::-moz-progress-bar {
 
 .item {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 232px;
+  grid-template-columns: 44px minmax(0, 1fr) 264px;
   gap: 4px 16px;
   padding: 18px;
 }
@@ -402,7 +534,10 @@ progress.paused::-moz-progress-bar {
 }
 
 .item .no-icon {
+  display: grid;
+  place-items: center;
   background: var(--raised);
+  color: var(--muted);
 }
 
 .item .description {
@@ -410,6 +545,21 @@ progress.paused::-moz-progress-bar {
   margin-top: 2px;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+
+.facts a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration-color: transparent;
+}
+
+.facts a:hover {
+  text-decoration-color: currentcolor;
+}
+
+.facts:empty {
+  display: none;
 }
 
 .facts {
@@ -426,6 +576,16 @@ progress.paused::-moz-progress-bar {
   display: grid;
   gap: 8px;
   align-content: start;
+}
+
+/* Read and delete next to each other, an update below */
+.actions.row {
+  grid-template-columns: 1fr 1fr;
+}
+
+.actions.row .update {
+  grid-column: 1 / -1;
+  order: 1;
 }
 
 .actions form {
@@ -486,19 +646,107 @@ progress.paused::-moz-progress-bar {
   margin-top: 32px;
 }
 
-.group h2 {
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 12px;
 }
 
 .item.download {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
+}
+
+.item.download .buttons {
+  min-width: 212px;
+  justify-content: flex-end;
 }
 
 .transfer {
   display: grid;
   gap: 6px;
-  margin-top: 12px;
+  font-size: 0.875rem;
+}
+
+.item.download .transfer {
+  margin-top: 10px;
+}
+
+.transfer-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-line > :last-child:not(:first-child) {
+  white-space: nowrap;
+}
+
+.transfer strong {
+  font-weight: 600;
+}
+
+.speed {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Sources */
+
+.one-line {
+  display: flex;
+  gap: 8px;
+  max-width: 640px;
+  margin: 14px 0 10px;
+}
+
+.one-line input {
+  flex: 1;
+  min-width: 0;
+}
+
+#archive-results {
+  margin-top: 16px;
+}
+
+#archive-results > p {
+  margin-bottom: 10px;
+  color: var(--muted);
+}
+
+.item.upload {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.upload-files {
+  margin-top: 8px;
+}
+
+.files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 8px 0;
+}
+
+.files li + li {
+  border-top: 1px solid var(--border);
+}
+
+.files .file-name {
+  margin: 0;
+  font-size: 0.9375rem;
 }
 
 /* Find */
@@ -533,6 +781,7 @@ progress.paused::-moz-progress-bar {
 
 .filters {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
 }
 
@@ -557,6 +806,7 @@ progress.paused::-moz-progress-bar {
 }
 
 .topic {
+  position: relative; /* Keeps the hidden radio button in place */
   display: flex;
   justify-content: space-between;
   gap: 8px;
@@ -611,10 +861,6 @@ progress.paused::-moz-progress-bar {
 
 /* Settings */
 
-.settings {
-  max-width: 760px;
-}
-
 .section {
   margin-bottom: 20px;
   padding: 22px;
@@ -624,15 +870,29 @@ progress.paused::-moz-progress-bar {
   box-shadow: var(--shadow);
 }
 
+.section > h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section > h2 .icon {
+  color: var(--accent);
+}
+
 .section > p {
   margin-top: 2px;
   color: var(--muted);
 }
 
+/* Name and explanation on the left, control on the right */
 .field {
   display: grid;
-  gap: 6px;
-  margin-top: 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2px 40px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
 }
 
 .field > label,
@@ -640,19 +900,27 @@ progress.paused::-moz-progress-bar {
   font-weight: 600;
 }
 
-.field > input:not([type="number"]),
-.field > select {
-  max-width: 460px;
-}
-
-.field > input[type="number"] {
-  max-width: 120px;
-}
-
-.field .hint {
-  max-width: 64ch;
+.field > .hint {
+  grid-column: 1;
   color: var(--muted);
   font-size: 0.875rem;
+}
+
+.field > input,
+.field > select,
+.field > .inline {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.field > .hint ~ .inline {
+  grid-row: 3;
+  margin-top: 8px;
+}
+
+.field input[type="number"] {
+  width: 110px;
 }
 
 .inline {
@@ -678,6 +946,7 @@ form:has(option[value="custom"]:checked) .custom-schedule {
   gap: 16px;
   margin-bottom: 20px;
   padding: 14px 0;
+  border-top: 1px solid var(--border);
   background: var(--bg);
 }
 
@@ -688,12 +957,16 @@ form:has(option[value="custom"]:checked) .custom-schedule {
 /* Dialog and toast */
 
 dialog {
-  max-width: 440px;
+  max-width: min(440px, calc(100vw - 32px));
   padding: 24px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
   color: var(--text);
+}
+
+dialog p {
+  overflow-wrap: anywhere;
 }
 
 dialog::backdrop {
@@ -726,27 +999,64 @@ dialog .buttons {
     padding-top: 20px;
   }
 
+  html {
+    scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+
+  html:has(.save-bar) {
+    scroll-padding-bottom: calc(154px + env(safe-area-inset-bottom));
+  }
+
+  /* Tabs within reach of the thumb */
+  body {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
   .topbar .container {
-    padding-top: 10px;
-    padding-bottom: 8px;
+    min-height: 52px;
   }
 
   .topbar nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
     gap: 0;
-    margin: 0 -10px;
-    overflow-x: auto;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--surface);
   }
 
   .topbar nav a {
-    padding: 8px 10px;
+    position: relative;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 2px;
+    font-size: 0.75rem;
   }
 
-  .item .actions.row {
-    display: flex;
+  .topbar nav .count {
+    position: absolute;
+    top: 0;
+    left: calc(50% + 6px);
   }
 
-  .actions.row .button {
-    flex: 1;
+  .save-bar {
+    bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  .toast {
+    bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+
+  .sort-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .page-head {
+    gap: 6px 16px;
   }
 
   .browse {
@@ -772,6 +1082,16 @@ dialog .buttons {
     background: var(--raised);
   }
 
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .field > * {
+    grid-row: auto !important;
+    grid-column: 1 !important;
+  }
+
   .item {
     grid-template-columns: 44px minmax(0, 1fr);
     padding: 16px;
@@ -783,11 +1103,19 @@ dialog .buttons {
   }
 
   .item.download {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
+    align-items: start;
   }
 
   .item.download .buttons {
+    grid-column: 1 / -1;
+    min-width: 0;
+    justify-content: stretch;
     margin-top: 10px;
+  }
+
+  .item.download .button {
+    flex: 1;
   }
 
   .disk {

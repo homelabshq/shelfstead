@@ -61,6 +61,16 @@ export const autoUpdates = sqliteTable("auto_updates", {
   deleteOld: integer("delete_old", { mode: "boolean" }).notNull(),
 });
 
+// Websites Zimit is making into ZIM files. Removed once the download starts.
+export const websites = sqliteTable("websites", {
+  taskId: text("task_id").primaryKey(),
+  url: text("url").notNull(),
+  isRunning: integer("is_running", { mode: "boolean" }).notNull().default(false),
+  progress: integer("progress").notNull().default(0), // Percent
+  error: text("error"),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+});
+
 // Type exports
 export type Setting = typeof settings.$inferSelect;
 export type NewSetting = typeof settings.$inferInsert;
@@ -69,4 +79,5 @@ export type NewCatalogBook = typeof catalogBooks.$inferInsert;
 export type Download = typeof downloads.$inferSelect;
 export type NewDownload = typeof downloads.$inferInsert;
 export type LocalZim = typeof localZims.$inferSelect;
+export type Website = typeof websites.$inferSelect;
 export type NewLocalZim = typeof localZims.$inferInsert;

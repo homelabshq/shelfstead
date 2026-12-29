@@ -3,6 +3,7 @@ import cron from "node-cron";
 import { access, constants, mkdir } from "fs/promises";
 import { isAbsolute } from "path";
 import { Layout } from "../components/Layout.js";
+import { Icon } from "../components/Icon.js";
 import { formatDateTime } from "../components/format.js";
 import {
   getAllSettings,
@@ -109,15 +110,18 @@ async function SettingsPage({
             </div>
 
             <div class="field">
-              <label for="speedLimit">Speed limit in MB/s</label>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                id="speedLimit"
-                name="speedLimit"
-                value={settings.speedLimit}
-              />
+              <label for="speedLimit">Speed limit</label>
+              <div class="inline">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  id="speedLimit"
+                  name="speedLimit"
+                  value={settings.speedLimit}
+                />
+                MB/s
+              </div>
               <span class="hint">
                 For all downloads together. 0 means no limit.
               </span>
@@ -232,6 +236,7 @@ async function SettingsPage({
               </span>
             </div>
             <div class="field">
+              <span class="label">Get the latest catalog</span>
               <div class="inline">
                 <button
                   type="button"
@@ -240,6 +245,7 @@ async function SettingsPage({
                   hx-target="#sync-result"
                   hx-disabled-elt="this"
                 >
+                  <Icon name="refresh" />
                   Check now
                 </button>
                 <span id="sync-result" role="status"></span>
@@ -345,7 +351,7 @@ app.post("/", async (c) => {
 
 app.post("/test-notification", async (c) => {
   try {
-    await sendNotification("ZIM Library Manager", "Notifications are working.");
+    await sendNotification("Shelfstead", "Notifications are working.");
     return c.html(<>Sent.</>);
   } catch (err) {
     return c.html(

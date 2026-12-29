@@ -1,7 +1,7 @@
 import "./setup.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getKiwixUrl } from "../src/services/kiwix-url.js";
+import { getKiwixBookName, getKiwixUrl } from "../src/services/kiwix-url.js";
 import { getAllSettings, saveSettings } from "../src/services/settings.js";
 
 const save = (kiwixServeUrl: string) =>
@@ -28,4 +28,10 @@ test("a fixed address wins until it is cleared", () => {
   // Older versions stored this default without the user choosing it
   save("http://localhost:8080");
   assert.equal(getKiwixUrl("myserver:3000"), "http://myserver:8090");
+});
+
+test("knows the names kiwix-serve gives to files", () => {
+  assert.equal(getKiwixBookName("wikipedia_en_all_maxi_2026-01.zim"), "wikipedia_en_all_maxi_2026-01");
+  assert.equal(getKiwixBookName("My Ünï+Name.1.ZIM"), "my_uniplusname.1");
+  assert.equal(getKiwixBookName("维基_Карты.zim"), "维基_карты");
 });

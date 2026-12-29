@@ -1,6 +1,8 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { DownloadCount, Layout } from "../components/Layout.js";
+import { Icon } from "../components/Icon.js";
+import { Transfer } from "../components/Transfer.js";
 import { formatCount, formatMonth } from "../components/format.js";
 import {
   searchBooks,
@@ -81,35 +83,16 @@ const getBookStates = (): BookStates => ({
   downloads: new Map(getDownloads().map((d) => [d.bookId, d])),
 });
 
-function VersionProgress({ download }: { download: DownloadView }) {
-  const { status, percentage } = download;
-  const label =
-    status === "paused"
-      ? "Paused"
-      : status === "queued"
-        ? "Waiting to start"
-        : "Downloading";
-  return (
-    <div>
-      <div class="status-line">
-        <a href="/downloads">{label}</a>
-        <span>{percentage.toFixed(0)}%</span>
-      </div>
-      <progress
-        class={status === "paused" ? "paused" : undefined}
-        max="100"
-        value={percentage}
-        aria-label={label}
-      ></progress>
-    </div>
-  );
-}
-
 function DownloadForm({
+  id,
+  title,
   books,
   label,
   primary,
 }: {
+  /** The focus moves on to what has the same id after the download starts */
+  id: string;
+  title: string;
   books: Book[];
   label: string;
   primary: boolean;
@@ -122,20 +105,46 @@ function DownloadForm({
       hx-disabled-elt="find button"
     >
       {books.length > 1 ? (
-        <select name="book" aria-label="Version">
+        <select id={`version-${id}`} name="book" aria-label={`Version of ${title}`}>
           {books.map((book) => (
             <option value={book.id}>
-              {versionName(book)}, {bookSize(book)}
+              {versionName(book)} · {bookSize(book)}
             </option>
           ))}
         </select>
       ) : (
         <input type="hidden" name="book" value={books[0].id} />
       )}
-      <button class={`button ${primary ? "primary" : ""}`}>
-        {books.length > 1 ? label : `${label} (${bookSize(books[0])})`}
+      <button
+        id={id}
+        class={primary ? "button soft" : "button"}
+        aria-label={
+          books.length > 1
+            ? `${label} ${title}`
+            : `${label} ${bookSize(books[0])}: ${title}`
+        }
+      >
+        <Icon name="download" />
+        {label}{" "}
+        {books.length === 1 && <span class="size">{bookSize(books[0])}</span>}
       </button>
     </form>
+  );
+}
+
+const isActive = ({ status }: DownloadView) =>
+  status === "queued" || status === "downloading";
+
+/** Refreshes itself, and everything around it once the download has ended */
+function Progress({ download }: { download: DownloadView }) {
+  return (
+    <div
+      hx-get={isActive(download) ? `/browse/progress/${download.bookId}` : undefined}
+      hx-trigger={isActive(download) ? "every 2s" : undefined}
+      hx-swap="outerHTML"
+    >
+      <Transfer download={download} />
+    </div>
   );
 }
 
@@ -150,6 +159,8 @@ function BookActions({
   error?: string;
 }) {
   const isSingle = variants.length === 1;
+  const { id, title } = variants[0];
+  const mainId = `go-${id}`;
   const running: { book: Book; download: DownloadView }[] = [];
   const owned: { book: Book; status: LibraryStatus }[] = [];
   const available: Book[] = [];
@@ -170,33 +181,48 @@ function BookActions({
     }
   }
 
-  const isActive = running.some(({ download }) => download.status !== "paused");
   const hasOne = running.length > 0 || owned.length > 0;
 
   return (
-    <div
-      class="actions"
-      hx-get={isActive ? `/browse/actions/${variants[0].id}` : undefined}
-      hx-trigger={isActive ? "every 2s" : undefined}
-      hx-swap={isActive ? "outerHTML" : undefined}
-    >
-      {running.map(({ book, download }) => (
+    <div class="actions" id={`actions-${id}`}>
+      {running.map(({ book, download }, i) => (
         <div>
           {!isSingle && <div class="small muted">{versionName(book)}</div>}
-          <VersionProgress download={download} />
+          <Progress download={download} />
+          <a
+            class="small"
+            id={i === 0 ? mainId : undefined}
+            href="/downloads"
+          >
+            Manage download
+          </a>
         </div>
       ))}
-      {owned.map(({ book, status }) => (
+      {owned.map(({ book, status }, i) => (
         <div>
           <div class="small">
-            <span class="tag good">In your library</span>{" "}
+            <span class="tag good">
+              <Icon name="check" size={14} />
+              In your library
+            </span>{" "}
             {!isSingle && <span class="muted">{versionName(book)}</span>}
           </div>
           <div class="actions owned">
             {status.hasUpdate && (
-              <DownloadForm books={[book]} label="Update" primary />
+              <DownloadForm
+                id={`update-${book.id}`}
+                title={title}
+                books={[book]}
+                label="Update"
+                primary
+              />
             )}
-            <a class="button" href={`/library#zim-${status.localZimId}`}>
+            <a
+              class="button"
+              id={running.length === 0 && i === 0 ? mainId : undefined}
+              href={`/library#zim-${status.localZimId}`}
+            >
+              <Icon name="library" />
               Show in library
             </a>
           </div>
@@ -206,10 +232,18 @@ function BookActions({
         (hasOne ? (
           <details>
             <summary class="small muted">Other versions</summary>
-            <DownloadForm books={available} label="Download" primary={false} />
+            <DownloadForm
+              id={`other-${id}`}
+              title={title}
+              books={available}
+              label="Download"
+              primary={false}
+            />
           </details>
         ) : (
           <DownloadForm
+            id={mainId}
+            title={title}
             books={available}
             label={message ? "Try again" : "Download"}
             primary
@@ -246,7 +280,9 @@ function BookItem({
       {book.hasIcon ? (
         <img src={`/browse/icon/${book.id}`} alt="" loading="lazy" />
       ) : (
-        <div class="no-icon"></div>
+        <div class="no-icon">
+          <Icon name="book" size={22} />
+        </div>
       )}
       <div>
         <h3>{title}</h3>
@@ -272,9 +308,10 @@ function BookItem({
             href={`https://library.kiwix.org/viewer#${encodeURIComponent(onlineName)}`}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={`Preview ${title} online`}
+            aria-label={`Preview online: ${title}`}
           >
             Preview online
+            <Icon name="external" size={13} />
           </a>
         </div>
       </div>
@@ -395,7 +432,7 @@ function SortSelect({ filters }: { filters: Filters }) {
   };
   return (
     <label>
-      Sort by
+      <span class="sort-label">Sort by</span>
       <select
         id="sort"
         name="sort"
@@ -426,6 +463,7 @@ function NoResults({
 
   return (
     <div class="empty">
+      <input type="hidden" name="sort" value={filters.sort} form="find" />
       <h2>
         {filters.query ? `Nothing found for "${filters.query}"` : "Nothing found"}
         {filters.topic && inOtherTopics > 0
@@ -460,6 +498,14 @@ function NoResults({
             Show everything
           </a>
         )}
+        {filters.query && (
+          <a
+            class="button"
+            href={`/sources?${new URLSearchParams({ q: filters.query })}`}
+          >
+            Search the Internet Archive
+          </a>
+        )}
       </div>
     </div>
   );
@@ -478,8 +524,10 @@ function Results({ filters }: { filters: Filters }) {
         ) : (
           <>
             <div class="results-head">
-              <h2 role="status">
-                {plural(groups.length, filters.query ? "result" : "book")}
+              <h2>
+                <span role="status">
+                  {plural(groups.length, filters.query ? "result" : "book")}
+                </span>
               </h2>
               <SortSelect filters={filters} />
             </div>
@@ -580,19 +628,7 @@ app.get("/", (c) => {
         hx-sync="this:replace"
         hx-indicator="#browse"
       >
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-4-4" />
-        </svg>
+        <Icon name="search" size={22} />
         <input
           type="search"
           id="q"
@@ -657,6 +693,15 @@ app.post("/download", async (c) => {
   }
 });
 
-app.get("/actions/:id", (c) => renderActions(c, c.req.param("id")));
+app.get("/progress/:id", (c) => {
+  const bookId = c.req.param("id");
+  const book = getBookById(bookId);
+  const download = getDownloads().find((d) => d.bookId === bookId);
+  if (download && isActive(download)) {
+    return c.html(<Progress download={download} />);
+  }
+  if (book) c.header("HX-Retarget", `#actions-${getVariants(book)[0].id}`);
+  return renderActions(c, bookId);
+});
 
 export default app;

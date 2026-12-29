@@ -1,0 +1,12 @@
+{
+  "name": "Shelfstead",
+  "short_name": "Shelfstead",
+  "start_url": "/browse",
+  "display": "standalone",
+  "background_color": "#f4f6f8",
+  "theme_color": "#0b6e66",
+  "icons": [
+    { "src": "/images/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/images/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

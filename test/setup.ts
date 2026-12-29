@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const root = mkdtempSync(join(tmpdir(), "zim-library-manager-"));
+const root = mkdtempSync(join(tmpdir(), "shelfstead-"));
 export const zimFolder = join(root, "zims");
 
 process.env.DATA_DIR = join(root, "data");

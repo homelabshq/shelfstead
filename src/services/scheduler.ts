@@ -1,5 +1,6 @@
 import cron, { type ScheduledTask } from "node-cron";
 import { getCatalogStats, syncCatalog } from "./catalog.js";
+import { checkWebsites } from "./zimit.js";
 import { startAutoUpdates } from "./auto-update.js";
 import { processQueue } from "./downloader.js";
 import { scanLibrary } from "./library.js";
@@ -50,7 +51,13 @@ export function syncIfEmpty(): void {
   if (getCatalogStats().totalBooks === 0) refreshInBackground();
 }
 
-/** Start and stop downloads when the configured download hours begin and end */
-export function watchDownloadHours(): void {
-  cron.schedule("* * * * *", processQueue);
+/**
+ * Every minute, start or stop downloads if the download hours begin or end, and
+ * ask Zimit about websites it is working on
+ */
+export function startMinuteTasks(): void {
+  cron.schedule("* * * * *", () => {
+    processQueue();
+    void checkWebsites();
+  });
 }

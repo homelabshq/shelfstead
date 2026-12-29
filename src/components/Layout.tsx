@@ -2,9 +2,10 @@ import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { raw } from "hono/html";
 import type { FC, PropsWithChildren } from "hono/jsx";
+import { Icon, type IconName } from "./Icon.js";
 import { countActiveDownloads } from "../services/downloader.js";
 
-type Page = "browse" | "downloads" | "library" | "settings";
+type Page = "browse" | "sources" | "downloads" | "library" | "settings";
 
 type LayoutProps = PropsWithChildren<{
   title: string;
@@ -21,11 +22,12 @@ const STYLES = asset("/styles/app.css");
 const HTMX = asset("/scripts/htmx.min.js");
 const SCRIPT = asset("/scripts/app.js");
 
-const PAGES: { id: Page; label: string }[] = [
-  { id: "browse", label: "Find" },
-  { id: "library", label: "My library" },
-  { id: "downloads", label: "Downloads" },
-  { id: "settings", label: "Settings" },
+const PAGES: { id: Page; label: string; icon: IconName }[] = [
+  { id: "browse", label: "Find", icon: "search" },
+  { id: "sources", label: "Sources", icon: "plus" },
+  { id: "library", label: "My library", icon: "library" },
+  { id: "downloads", label: "Downloads", icon: "download" },
+  { id: "settings", label: "Settings", icon: "settings" },
 ];
 
 /** Number of unfinished downloads in the navigation */
@@ -51,8 +53,25 @@ export const Layout: FC<LayoutProps> = ({ children, title, activeNav }) => {
       <html lang="en">
         <head>
           <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1" />
-          <title>{`${title} - ZIM Library`}</title>
+          <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1, viewport-fit=cover"
+          />
+          <meta
+            name="theme-color"
+            content="#ffffff"
+            media="(prefers-color-scheme: light)"
+          />
+          <meta
+            name="theme-color"
+            content="#1a2226"
+            media="(prefers-color-scheme: dark)"
+          />
+          <title>{`${title} - Shelfstead`}</title>
+          <link rel="icon" href="/images/icon-32.png" sizes="32x32" />
+          <link rel="icon" href="/images/icon.svg" type="image/svg+xml" />
+          <link rel="apple-touch-icon" href="/images/icon-180.png" />
+          <link rel="manifest" href="/images/app.webmanifest" />
           <link rel="stylesheet" href={STYLES} />
           <script defer src={HTMX}></script>
           <script defer src={SCRIPT}></script>
@@ -61,32 +80,16 @@ export const Layout: FC<LayoutProps> = ({ children, title, activeNav }) => {
           <header class="topbar">
             <div class="container">
               <a class="brand" href="/browse">
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="3" width="5" height="18" rx="1.2" />
-                  <rect x="9.5" y="6" width="4" height="15" rx="1.2" />
-                  <rect
-                    x="15.5"
-                    y="4"
-                    width="4.5"
-                    height="17"
-                    rx="1.2"
-                    transform="rotate(-9 17.7 12.5)"
-                  />
-                </svg>
-                ZIM Library
+                <img src="/images/logo.svg" width="28" height="28" alt="" />
+                Shelfstead
               </a>
               <nav aria-label="Main">
-                {PAGES.map(({ id, label }) => (
+                {PAGES.map(({ id, label, icon }) => (
                   <a
                     href={`/${id}`}
                     aria-current={id === activeNav ? "page" : undefined}
                   >
+                    <Icon name={icon} />
                     {label}
                     {id === "downloads" && <DownloadCount />}
                   </a>
@@ -96,9 +99,9 @@ export const Layout: FC<LayoutProps> = ({ children, title, activeNav }) => {
           </header>
           <main class="container">{children}</main>
 
-          <dialog id="confirm">
+          <dialog id="confirm" aria-labelledby="question">
             <form method="dialog">
-              <p></p>
+              <p id="question"></p>
               <div class="buttons">
                 <button class="button">Go back</button>
                 <button class="button primary" value="ok">

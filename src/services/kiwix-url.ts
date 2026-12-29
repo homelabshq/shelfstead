@@ -14,3 +14,15 @@ export function getKiwixUrl(hostHeader: string | undefined): string {
     hostHeader && URL.canParse(appUrl) ? new URL(appUrl).hostname : "localhost";
   return `http://${hostname}:${process.env.KIWIX_PORT || "8080"}`;
 }
+
+/** Name kiwix-serve gives a file in its addresses */
+export function getKiwixBookName(fileName: string): string {
+  return fileName
+    .replace(/\.zim$/i, "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .normalize("NFC")
+    .replace(/ /g, "_")
+    .replace(/\+/g, "plus");
+}

@@ -1,7 +1,18 @@
-import { db, localZims, catalogBooks, type LocalZim } from "../db/index.js";
+import {
+  db,
+  localZims,
+  catalogBooks,
+  downloads,
+  type LocalZim,
+} from "../db/index.js";
 import { eq, inArray } from "drizzle-orm";
 import { getSetting } from "./settings.js";
-import { bookColumns, getCurrentBooks, type Book } from "./catalog.js";
+import {
+  bookColumns,
+  getCurrentBooks,
+  LINK_PREFIX,
+  type Book,
+} from "./catalog.js";
 import { parseZimName } from "./zim-name.js";
 import { writeKiwixLibrary } from "./kiwix-library.js";
 import { join } from "path";
@@ -36,6 +47,18 @@ export async function scanLibrary(): Promise<number> {
     db.select().from(localZims).all().map((zim) => [zim.filePath, zim])
   );
 
+  // Files from a link are only known by where they were downloaded to. If a
+  // path was used several times, the last download is what is there now.
+  const downloaded = new Map(
+    db
+      .select({ path: downloads.filePath, bookId: downloads.bookId })
+      .from(downloads)
+      .where(eq(downloads.status, "completed"))
+      .orderBy(downloads.completedAt)
+      .all()
+      .map(({ path, bookId }) => [path, bookId])
+  );
+
   // An update is only useful if we don't already have a newer file next to it
   const newestLocal = new Map<string, string>();
   for (const { fileName } of files) {
@@ -56,10 +79,14 @@ export async function scanLibrary(): Promise<number> {
       const latest = book?.url ? parseZimName(book.url).release : null;
       const newest = newestLocal.get(series);
 
+      // Someone chose exactly this file, so it isn't replaced by a newer one
+      const source = downloaded.get(filePath) ?? existing?.bookId;
+      const linkedId = source?.startsWith(LINK_PREFIX) ? source : null;
+
       const values = {
         fileSize: size,
-        bookId: book?.id ?? existing?.bookId ?? null,
-        hasUpdate: Boolean(latest && newest && latest > newest),
+        bookId: linkedId ?? book?.id ?? existing?.bookId ?? null,
+        hasUpdate: Boolean(!linkedId && latest && newest && latest > newest),
         lastChecked: now,
       };
 
@@ -149,6 +176,7 @@ export async function removeOldReleases(fileName: string): Promise<void> {
   if (!release || !zims.some((zim) => zim.fileName === fileName)) return;
 
   for (const zim of zims) {
+    if (zim.bookId?.startsWith(LINK_PREFIX)) continue;
     const other = parseZimName(zim.fileName);
     if (other.series === series && other.release && other.release < release) {
       console.log(`Deleting ${zim.fileName}, replaced by ${fileName}`);

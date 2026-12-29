@@ -1,27 +1,12 @@
-import { open, readFile, rename, writeFile } from "fs/promises";
+import { readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import type { LocalZimWithCatalog } from "./library.js";
 import { getBookIcon } from "./catalog.js";
 import { escapeXml } from "./xml.js";
+import { readZimId } from "./zim-file.js";
 import { parseZimName } from "./zim-name.js";
 
 const KIWIX_LIBRARY_FILE = "kiwix-library.opds";
-
-const ZIM_MAGIC = 72173914;
-
-/** Read the UUID kiwix-serve identifies a book by from the ZIM file header */
-async function readZimId(filePath: string): Promise<string | null> {
-  const file = await open(filePath);
-  try {
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(24), 0, 24, 0);
-    if (bytesRead < 24 || buffer.readUInt32LE(0) !== ZIM_MAGIC) return null;
-    return buffer
-      .toString("hex", 8, 24)
-      .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
-  } finally {
-    await file.close();
-  }
-}
 
 function element(name: string, value: string | number | null | undefined) {
   return value === null || value === undefined || value === ""

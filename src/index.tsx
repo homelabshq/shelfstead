@@ -11,11 +11,12 @@ import { scanLibrary } from "./services/library.js";
 import {
   scheduleCatalogSync,
   syncIfEmpty,
-  watchDownloadHours,
+  startMinuteTasks,
 } from "./services/scheduler.js";
 
 import browseRoutes from "./routes/browse.js";
 import downloadsRoutes from "./routes/downloads.js";
+import sourcesRoutes from "./routes/sources.js";
 import libraryRoutes from "./routes/library.js";
 import settingsRoutes from "./routes/settings.js";
 
@@ -38,6 +39,7 @@ const staticFiles = serveStatic({
   root: "./public",
   onFound: (_path, c) => c.header("Cache-Control", "public, max-age=86400"),
 });
+app.use("/images/*", staticFiles);
 app.use("/scripts/*", staticFiles);
 app.use("/styles/*", staticFiles);
 
@@ -47,6 +49,7 @@ app.get("/", (c) => c.redirect("/browse"));
 // Mount routes
 app.route("/browse", browseRoutes);
 app.route("/downloads", downloadsRoutes);
+app.route("/sources", sourcesRoutes);
 app.route("/library", libraryRoutes);
 app.route("/settings", settingsRoutes);
 
@@ -63,7 +66,7 @@ await scanLibrary().catch((err) =>
   console.error("Could not scan the library:", err)
 );
 scheduleCatalogSync();
-watchDownloadHours();
+startMinuteTasks();
 syncIfEmpty();
 
 const port = Number(process.env.PORT) || 3000;

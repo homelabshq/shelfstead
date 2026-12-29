@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { Layout } from "../components/Layout.js";
+import { Icon } from "../components/Icon.js";
 import { formatCount, formatMonth } from "../components/format.js";
 import {
   getLocalLibrary,
@@ -14,12 +15,13 @@ import {
   setAutoUpdateMode,
   type AutoUpdateMode,
 } from "../services/auto-update.js";
+import { isLinkedBook } from "../services/catalog.js";
 import { startDownload } from "../services/downloader.js";
 import { languageName } from "../services/languages.js";
 import { parseZimName, variantLabel } from "../services/zim-name.js";
 import { formatBytes } from "../services/disk.js";
 import { getSetting } from "../services/settings.js";
-import { getKiwixUrl } from "../services/kiwix-url.js";
+import { getKiwixBookName, getKiwixUrl } from "../services/kiwix-url.js";
 
 const app = new Hono();
 
@@ -42,17 +44,20 @@ function ZimItem({
   const title = book?.title ?? zim.fileName;
   const variant = variantLabel(zim.fileName);
   const { release } = parseZimName(zim.fileName);
-  // Without a release in the name, there is no way to tell what is newer
-  const canUpdate = book && !zim.isOldRelease && release;
+  // Without a release in the name, there is no way to tell what is newer, and
+  // only books in the current catalog get new releases
+  const canUpdate = book?.syncedAt && !zim.isOldRelease && release;
   const hasUpdate = zim.hasUpdate && !zim.isOldRelease && book;
-  const contentName = zim.fileName.replace(/\.zim$/i, "");
+  const contentName = getKiwixBookName(zim.fileName);
 
   return (
     <li class="item" id={`zim-${zim.id}`}>
       {book?.hasIcon ? (
         <img src={`/browse/icon/${book.id}`} alt="" loading="lazy" />
       ) : (
-        <div class="no-icon"></div>
+        <div class="no-icon">
+          <Icon name="book" size={22} />
+        </div>
       )}
       <div>
         <h3>{title}</h3>
@@ -69,12 +74,14 @@ function ZimItem({
             <span>{formatCount(book.articleCount)} articles</span>
           ) : null}
           {release && <span>{formatMonth(release)}</span>}
+          {book && isLinkedBook(book) && <span>From {book.publisher}</span>}
         </div>
         {book && <p class="small muted file-name">{zim.fileName}</p>}
         {canUpdate && (
           <label class="small inline auto-update">
             Automatic updates
             <select
+              id={`mode-${zim.id}`}
               name="mode"
               hx-post={`/library/${zim.id}/auto-update`}
               hx-trigger="change"
@@ -90,29 +97,37 @@ function ZimItem({
       </div>
       <div class="actions row">
         <a
-          class="button primary"
+          class="button soft"
+          aria-label={`Read ${title}`}
           href={`${kiwixServeUrl}/viewer#${encodeURIComponent(contentName)}`}
           target="_blank"
           rel="noopener noreferrer"
         >
+          <Icon name="book" />
           Read
         </a>
         {hasUpdate && (
           <button
-            class="button"
+            id={`update-${zim.id}`}
+            class="button update"
+            aria-label={`Update ${formatBytes((book.size ?? 0) * 1024)}: ${title}`}
             hx-post={`/library/${zim.id}/update`}
             hx-confirm={`Download the latest version of ${title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is ${autoUpdate === "replace" ? "deleted afterwards" : "kept until you delete it"}.`}
             data-confirm-label="Download"
           >
-            Update
+            <Icon name="download" />
+            Update{" "}
+            <span class="size">{formatBytes((book.size ?? 0) * 1024)}</span>
           </button>
         )}
         <button
           class="button danger"
+          aria-label={`Delete ${title}`}
           hx-delete={`/library/${zim.id}`}
           hx-confirm={`Delete ${zim.fileName}? You would have to download it again to read it.`}
           data-confirm-label="Delete"
         >
+          <Icon name="trash" />
           Delete
         </button>
       </div>
@@ -144,11 +159,13 @@ function LibraryView({ host }: { host: string | undefined }) {
         </div>
         <div class="buttons">
           <button
+            id="rescan"
             class="button"
             hx-post="/library/scan"
             hx-disabled-elt="this"
             title="Look for files you added or removed yourself"
           >
+            <Icon name="refresh" />
             Rescan folder
           </button>
           <a
@@ -157,6 +174,7 @@ function LibraryView({ host }: { host: string | undefined }) {
             target="_blank"
             rel="noopener noreferrer"
           >
+            <Icon name="external" />
             Open Kiwix
           </a>
         </div>
@@ -176,17 +194,20 @@ function LibraryView({ host }: { host: string | undefined }) {
           </div>
         </div>
       ) : (
-        <ul class="list">
-          {zims.map((zim) => (
-            <ZimItem
-              zim={zim}
-              kiwixServeUrl={kiwixServeUrl}
-              autoUpdate={
-                autoUpdates.get(parseZimName(zim.fileName).series) ?? "off"
-              }
-            />
-          ))}
-        </ul>
+        <>
+          <h2 class="visually-hidden">Files</h2>
+          <ul class="list">
+            {zims.map((zim) => (
+              <ZimItem
+                zim={zim}
+                kiwixServeUrl={kiwixServeUrl}
+                autoUpdate={
+                  autoUpdates.get(parseZimName(zim.fileName).series) ?? "off"
+                }
+              />
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );
