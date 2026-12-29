@@ -1,18 +1,20 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import * as schema from "./schema.js";
-import { mkdirSync, existsSync } from "fs";
-import { dirname } from "path";
+import { mkdirSync } from "fs";
+import { join } from "path";
+import { fileURLToPath } from "url";
 
-const DB_PATH = "./data/zim-library.db";
+const DATA_DIR = process.env.DATA_DIR || "./data";
+const MIGRATIONS_DIR = fileURLToPath(new URL("../../drizzle", import.meta.url));
 
-// Ensure data directory exists
-const dataDir = dirname(DB_PATH);
-if (!existsSync(dataDir)) {
-  mkdirSync(dataDir, { recursive: true });
-}
+mkdirSync(DATA_DIR, { recursive: true });
 
-const sqlite = new Database(DB_PATH);
+const sqlite = new Database(join(DATA_DIR, "zim-library.db"));
 export const db = drizzle(sqlite, { schema });
+
+// Migrating on open means the app never runs against an outdated schema
+migrate(db, { migrationsFolder: MIGRATIONS_DIR });
 
 export * from "./schema.js";

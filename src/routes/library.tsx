@@ -2,19 +2,16 @@ import { Hono } from "hono";
 import { Layout } from "../components/Layout.js";
 import {
   getLocalLibrary,
+  getLocalZim,
   scanLibrary,
   deleteLocalZim,
-  getUpdateCount,
-  getLibraryTotalSize,
+  type LocalZimWithCatalog,
 } from "../services/library.js";
 import { startDownload } from "../services/downloader.js";
-import { formatBytes, getDiskSpace } from "../services/disk.js";
+import { formatBytes } from "../services/disk.js";
 import { getSetting } from "../services/settings.js";
-import type { LocalZim, CatalogBook } from "../db/index.js";
 
 const app = new Hono();
-
-type LocalZimWithCatalog = LocalZim & { catalogInfo: CatalogBook | null };
 
 function ZimCard({
   zim,
@@ -23,73 +20,77 @@ function ZimCard({
   zim: LocalZimWithCatalog;
   kiwixServeUrl: string;
 }) {
-  const viewUrl = `${kiwixServeUrl}/${encodeURIComponent(zim.fileName.replace(".zim", ""))}`;
-
-  // Use bookId as anchor for linking from browse page
-  const anchorId = zim.bookId ? `zim-${zim.bookId}` : `zim-${zim.id}`;
+  const book = zim.catalogInfo;
+  const contentName = zim.fileName.replace(/\.zim$/i, "");
 
   return (
-    <div class="card mb-3" id={anchorId}>
+    <div class="card mb-3" id={`zim-${zim.id}`}>
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start">
           <div class="d-flex align-items-start">
-            {zim.catalogInfo?.favicon && (
+            {book?.hasIcon ? (
               <img
-                src={`data:image/png;base64,${zim.catalogInfo.favicon}`}
+                src={`/browse/icon/${book.id}`}
                 alt=""
+                loading="lazy"
                 class="me-3"
-                style="width: 48px; height: 48px;"
+                width="48"
+                height="48"
               />
-            )}
+            ) : null}
             <div>
               <h5 class="card-title mb-1">
-                {zim.catalogInfo?.title ?? zim.fileName}
-                {zim.hasUpdate && (
-                  <span class="badge bg-warning text-dark ms-2">Update Available</span>
+                {book?.title ?? zim.fileName}
+                {zim.isOldRelease ? (
+                  <span class="badge bg-secondary ms-2">Old Version</span>
+                ) : (
+                  zim.hasUpdate && (
+                    <span class="badge bg-warning text-dark ms-2">
+                      Update Available
+                    </span>
+                  )
                 )}
               </h5>
               <p class="text-muted mb-1 small">
-                {zim.catalogInfo?.description ?? "No description available"}
+                {book?.description || "No description available"}
               </p>
+              <p class="text-muted mb-1 small">{zim.fileName}</p>
               <div class="small">
                 <span class="text-muted me-3">
                   Size: {formatBytes(zim.fileSize ?? 0)}
                 </span>
-                {zim.catalogInfo?.language && (
-                  <span class="badge bg-secondary me-2">
-                    {zim.catalogInfo.language}
-                  </span>
+                {book?.language && (
+                  <span class="badge bg-secondary me-2">{book.language}</span>
                 )}
-                {zim.catalogInfo?.hasPictures && (
+                {book?.hasPictures && (
                   <span class="badge bg-success me-2">pics</span>
                 )}
-                {zim.catalogInfo?.hasVideos && (
+                {book?.hasVideos && (
                   <span class="badge bg-success me-2">vids</span>
                 )}
-                {zim.catalogInfo?.articleCount && (
+                {book?.articleCount ? (
                   <span class="text-muted">
-                    {zim.catalogInfo.articleCount.toLocaleString()} articles
+                    {book.articleCount.toLocaleString()} articles
                   </span>
-                )}
+                ) : null}
               </div>
             </div>
           </div>
           <div class="btn-group btn-group-sm">
             <a
-              href={viewUrl}
+              href={`${kiwixServeUrl}/viewer#${encodeURIComponent(contentName)}`}
               target="_blank"
+              rel="noopener noreferrer"
               class="btn btn-outline-primary"
               title="Open in Kiwix-Serve"
             >
               View
             </a>
-            {zim.hasUpdate && zim.catalogInfo && (
+            {zim.hasUpdate && !zim.isOldRelease && book && (
               <button
                 class="btn btn-outline-info"
                 hx-post={`/library/${zim.id}/update`}
-                hx-target={`#${anchorId}`}
-                hx-swap="outerHTML"
-                hx-confirm={`Download the latest version of ${zim.catalogInfo.title}?`}
+                hx-confirm={`Download the latest version of ${book.title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is kept until you delete it.`}
               >
                 Update
               </button>
@@ -97,8 +98,6 @@ function ZimCard({
             <button
               class="btn btn-outline-danger"
               hx-delete={`/library/${zim.id}`}
-              hx-target={`#${anchorId}`}
-              hx-swap="outerHTML"
               hx-confirm={`Delete ${zim.fileName}? This cannot be undone.`}
             >
               Delete
@@ -110,48 +109,17 @@ function ZimCard({
   );
 }
 
-function ZimList({
-  zims,
-  kiwixServeUrl,
-}: {
-  zims: LocalZimWithCatalog[];
-  kiwixServeUrl: string;
-}) {
-  if (zims.length === 0) {
-    return (
-      <div class="alert alert-secondary">
-        No ZIM files found. <a href="/browse">Browse the catalog</a> to
-        download some content.
-      </div>
-    );
-  }
+/** Everything that changes with the library. Every action re-renders all of it. */
+function LibraryView() {
+  const zims = getLocalLibrary();
+  const kiwixServeUrl = getSetting("kiwixServeUrl");
+  const totalSize = zims.reduce((sum, zim) => sum + (zim.fileSize ?? 0), 0);
+  const updateCount = zims.filter(
+    (zim) => zim.hasUpdate && !zim.isOldRelease
+  ).length;
 
   return (
-    <>
-      {zims.map((zim) => (
-        <ZimCard zim={zim} kiwixServeUrl={kiwixServeUrl} />
-      ))}
-    </>
-  );
-}
-
-app.get("/", async (c) => {
-  const downloadFolder = await getSetting("downloadFolder");
-  const kiwixServeUrl = await getSetting("kiwixServeUrl");
-
-  const zims = (await getLocalLibrary()) as LocalZimWithCatalog[];
-  const updateCount = await getUpdateCount();
-  const folderSize = await getLibraryTotalSize();
-
-  let diskInfo = null;
-  try {
-    diskInfo = await getDiskSpace(downloadFolder);
-  } catch (err) {
-    // Ignore
-  }
-
-  return c.html(
-    <Layout title="Library - ZIM Library" activeNav="library">
+    <div id="library" hx-target="#library" hx-swap="outerHTML">
       <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
           <h1 class="mb-0">My Library</h1>
@@ -164,23 +132,16 @@ app.get("/", async (c) => {
             )}
           </p>
         </div>
-        <div class="text-end">
-          {folderSize > 0 && (
-            <div>
-              <div class="small text-muted">Library Size</div>
-              <div class="h5 mb-0">{formatBytes(folderSize)}</div>
-            </div>
-          )}
-        </div>
+        {totalSize > 0 && (
+          <div class="text-end">
+            <div class="small text-muted">Library Size</div>
+            <div class="h5 mb-0">{formatBytes(totalSize)}</div>
+          </div>
+        )}
       </div>
 
       <div class="mb-3">
-        <button
-          class="btn btn-outline-secondary btn-sm"
-          hx-post="/library/scan"
-          hx-target="#zim-list"
-          hx-swap="innerHTML"
-        >
+        <button class="btn btn-outline-secondary btn-sm" hx-post="/library/scan">
           Rescan Library
         </button>
       </div>
@@ -188,64 +149,56 @@ app.get("/", async (c) => {
       <div class="card mb-4">
         <div class="card-header">
           <div class="small mb-0">
-            <strong>Download Folder:</strong> {downloadFolder}
+            <strong>Download Folder:</strong> {getSetting("downloadFolder")}
           </div>
           <div class="small mb-0">
             <strong>Kiwix-Serve URL:</strong>{" "}
-            <a href={kiwixServeUrl} target="_blank">
+            <a href={kiwixServeUrl} target="_blank" rel="noopener noreferrer">
               {kiwixServeUrl}
             </a>
           </div>
         </div>
       </div>
 
-      <div id="zim-list">
-        <ZimList zims={zims} kiwixServeUrl={kiwixServeUrl} />
-      </div>
-    </Layout>
+      {zims.length === 0 ? (
+        <div class="alert alert-secondary">
+          No ZIM files found. <a href="/browse">Browse the catalog</a> to
+          download some content.
+        </div>
+      ) : (
+        zims.map((zim) => <ZimCard zim={zim} kiwixServeUrl={kiwixServeUrl} />)
+      )}
+    </div>
   );
-});
+}
+
+app.get("/", (c) =>
+  c.html(
+    <Layout title="Library - ZIM Library" activeNav="library">
+      <LibraryView />
+    </Layout>
+  )
+);
 
 app.post("/scan", async (c) => {
   await scanLibrary();
-  const zims = (await getLocalLibrary()) as LocalZimWithCatalog[];
-  const kiwixServeUrl = await getSetting("kiwixServeUrl");
-  return c.html(<ZimList zims={zims} kiwixServeUrl={kiwixServeUrl} />);
+  return c.html(<LibraryView />);
 });
 
 app.post("/:id/update", async (c) => {
-  const id = parseInt(c.req.param("id"), 10);
-  const zims = (await getLocalLibrary()) as LocalZimWithCatalog[];
-  const zim = zims.find((z) => z.id === id);
-
-  if (!zim || !zim.bookId) {
+  const zim = getLocalZim(Number(c.req.param("id")));
+  if (!zim?.bookId) {
     return c.text("ZIM file not found or has no catalog match", 404);
   }
-
-  const anchorId = zim.bookId || `zim-${id}`;
-
-  try {
-    await startDownload(zim.bookId);
-    return c.html(
-      <div class="alert alert-success" id={anchorId}>
-        Update started! <a href="/downloads">View downloads</a>
-      </div>
-    );
-  } catch (err) {
-    const kiwixServeUrl = await getSetting("kiwixServeUrl");
-    return c.html(
-      <div id={anchorId}>
-        <ZimCard zim={zim} kiwixServeUrl={kiwixServeUrl} />
-        <div class="alert alert-danger">Failed to start update: {String(err)}</div>
-      </div>
-    );
-  }
+  await startDownload(zim.bookId);
+  c.header("HX-Redirect", "/downloads");
+  return c.body(null, 204);
 });
 
 app.delete("/:id", async (c) => {
-  const id = parseInt(c.req.param("id"), 10);
-  await deleteLocalZim(id);
-  return c.html(<></>);
+  const zim = getLocalZim(Number(c.req.param("id")));
+  if (zim) await deleteLocalZim(zim);
+  return c.html(<LibraryView />);
 });
 
 export default app;

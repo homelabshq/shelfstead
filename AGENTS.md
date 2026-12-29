@@ -10,10 +10,10 @@ This file provides guidance for AI coding agents working with this codebase.
 
 | Category | Technology |
 |----------|------------|
-| Runtime | Node.js 18+ with pnpm |
+| Runtime | Node.js 24+ with pnpm |
 | Language | TypeScript (ES modules) |
 | Web Framework | [Hono](https://hono.dev/) with JSX |
-| Frontend | [HTMX](https://htmx.org/) + Alpine.js |
+| Frontend | [HTMX](https://htmx.org/) |
 | Styling | Bootstrap 5 (Bootswatch Darkly theme) |
 | Database | SQLite with [Drizzle ORM](https://orm.drizzle.team/) |
 | Downloads | wget (system dependency) |
@@ -38,8 +38,11 @@ src/
     ├── catalog.ts         # Kiwix catalog sync & search
     ├── downloader.ts      # wget process wrapper
     ├── disk.ts            # Disk space utilities
-    ├── library.ts         # Local file scanner
-    └── settings.ts        # Settings persistence
+    ├── library.ts         # Local file scanner, update detection
+    ├── kiwix-library.ts   # Writes the library file kiwix-serve monitors
+    ├── scheduler.ts       # Scheduled catalog sync
+    ├── settings.ts        # Settings persistence
+    └── zim-name.ts        # Splits ZIM file names into series and release
 ```
 
 ## Key Architectural Patterns
@@ -48,9 +51,13 @@ src/
 
 2. **Service Layer**: Business logic lives in `src/services/`, keeping route handlers thin.
 
-3. **wget Process Management**: Downloads spawn wget processes. Pause uses SIGSTOP, resume uses SIGCONT, cancel uses SIGTERM.
+3. **wget Process Management**: A queue in `downloader.ts` spawns wget, writing to `<name>.zim.part` and renaming when complete. Pause stops wget and keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start.
 
 4. **Routes as Sub-Apps**: Each route file exports a Hono app mounted on the main server.
+
+5. **In-Memory Catalog**: `catalog.ts` keeps the catalog (without icons) in memory for searching and filtering. Every sync resets it.
+
+6. **Release Matching**: Kiwix ids change with every release and names are shared between variants, so files are matched to catalog entries by file name without the date (`parseZimName`).
 
 ## Development Commands
 
@@ -60,8 +67,9 @@ src/
 | `pnpm dev` | Development server with hot reload |
 | `pnpm build` | Compile TypeScript to `dist/` |
 | `pnpm start` | Run production build |
+| `pnpm test` | Run the tests |
 | `pnpm db:generate` | Generate migrations from schema changes |
-| `pnpm db:migrate` | Apply database migrations |
+| `pnpm db:migrate` | Apply database migrations (also happens on start) |
 | `pnpm db:studio` | Open Drizzle Studio for DB inspection |
 
 ## Database Schema
@@ -70,7 +78,7 @@ Four tables defined in `src/db/schema.ts`:
 
 - **settings** - Key-value store for app configuration
 - **catalog_books** - Cached Kiwix catalog entries (id, title, language, size, url, tags, etc.)
-- **downloads** - Download queue with status, progress, file path, PID
+- **downloads** - Download queue with status, progress, file path
 - **local_zims** - Discovered local ZIM files with update tracking
 
 ## Important Files
@@ -87,11 +95,11 @@ Four tables defined in `src/db/schema.ts`:
 
 - **JSX Runtime**: Uses Hono's JSX (`jsxImportSource: "hono/jsx"`)
 - **ES Modules**: All imports use ESM syntax
-- **No Test Suite**: Tests do not currently exist
-- **Vendored Frontend Libs**: HTMX, Alpine.js, Bootstrap are in `public/`
+- **Tests**: `node:test` files in `test/`; import `./setup.js` first so they use a temporary database
+- **Vendored Frontend Libs**: HTMX, Bootstrap are in `public/`
 
 ## External Integrations
 
 - **Kiwix Catalog**: Fetches from `https://download.kiwix.org/library/library_zim.xml`
 - **Meta4 Files**: Parsed to resolve mirror URLs for ZIM downloads
-- **Kiwix Serve**: Optional integration for viewing downloaded content
+- **Kiwix Serve**: Optional integration for viewing downloaded content. Version 4+ reads the generated `kiwix-library.opds` (OPDS; the old library.xml format is not supported)

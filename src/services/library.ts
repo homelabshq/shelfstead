@@ -1,255 +1,168 @@
 import { db, localZims, catalogBooks, type LocalZim } from "../db/index.js";
-import { eq, like, sql } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { getSetting } from "./settings.js";
-import { getZimFiles, getFileInfo } from "./disk.js";
+import { bookColumns, getCurrentBooks, type Book } from "./catalog.js";
+import { parseZimName } from "./zim-name.js";
+import { writeKiwixLibrary } from "./kiwix-library.js";
 import { join } from "path";
-import { unlink } from "fs/promises";
+import { mkdir, readdir, stat, unlink } from "fs/promises";
 
 /**
- * Parse a ZIM filename to extract the base name and date
- * Example: wikipedia_en_all_maxi_2024-01.zim -> { baseName: "wikipedia_en_all_maxi", date: "2024-01" }
- */
-function parseZimFilename(filename: string): {
-  baseName: string;
-  date: string | null;
-} {
-  // Remove .zim extension
-  const withoutExt = filename.replace(/\.zim$/i, "");
-
-  // Try to extract date (format: YYYY-MM or YYYY-MM-DD at the end)
-  const dateMatch = withoutExt.match(/_(\d{4}-\d{2}(?:-\d{2})?)$/);
-
-  if (dateMatch) {
-    const date = dateMatch[1];
-    const baseName = withoutExt.slice(0, -date.length - 1); // Remove _date
-    return { baseName, date };
-  }
-
-  return { baseName: withoutExt, date: null };
-}
-
-/**
- * Scan the download folder and update the local_zims table
+ * Bring the local_zims table in line with the download folder and link every
+ * file to the current catalog release of the same book.
  */
 export async function scanLibrary(): Promise<number> {
-  const downloadFolder = await getSetting("downloadFolder");
-  const zimFiles = await getZimFiles(downloadFolder);
+  const folder = getSetting("downloadFolder");
+  await mkdir(folder, { recursive: true });
 
-  console.log(`Found ${zimFiles.length} ZIM files in ${downloadFolder}`);
+  const names = (await readdir(folder)).filter((name) =>
+    name.toLowerCase().endsWith(".zim")
+  );
+  const found = await Promise.all(
+    names.map(async (fileName) => {
+      const filePath = join(folder, fileName);
+      const stats = await stat(filePath).catch(() => null);
+      return stats?.isFile() ? [{ fileName, filePath, size: stats.size }] : [];
+    })
+  );
+  const files = found.flat();
 
-  // Get all current entries to detect removed files
-  const currentEntries = await db.select().from(localZims);
-  const currentPaths = new Set(currentEntries.map((e) => e.filePath));
-  const scannedPaths = new Set<string>();
+  const catalog = new Map<string, Book>();
+  for (const book of getCurrentBooks()) {
+    if (book.url) catalog.set(parseZimName(book.url).series, book);
+  }
 
-  for (const fileName of zimFiles) {
-    const filePath = join(downloadFolder, fileName);
-    scannedPaths.add(filePath);
+  const known = new Map(
+    db.select().from(localZims).all().map((zim) => [zim.filePath, zim])
+  );
 
-    const fileInfo = await getFileInfo(filePath);
-    if (!fileInfo) continue;
+  // An update is only useful if we don't already have a newer file next to it
+  const newestLocal = new Map<string, string>();
+  for (const { fileName } of files) {
+    const { series, release } = parseZimName(fileName);
+    if (release && release > (newestLocal.get(series) ?? "")) {
+      newestLocal.set(series, release);
+    }
+  }
 
-    const { baseName, date: fileDate } = parseZimFilename(fileName);
+  db.transaction((tx) => {
+    const now = new Date();
+    for (const { fileName, filePath, size } of files) {
+      const { series, release } = parseZimName(fileName);
+      const existing = known.get(filePath);
+      known.delete(filePath);
 
-    // Try to find matching catalog entry
-    // Escape underscores and percent signs in baseName for LIKE pattern
-    const escapedBaseName = baseName.replace(/%/g, '\\%').replace(/_/g, '\\_');
-    const catalogMatch = await db
-      .select()
-      .from(catalogBooks)
-      .where(sql`${catalogBooks.name} LIKE ${escapedBaseName + '%'} ESCAPE '\\'`)
-      .limit(1);
+      const book = catalog.get(series);
+      const latest = book?.url ? parseZimName(book.url).release : null;
+      const newest = newestLocal.get(series);
 
-    // Check if entry already exists
-    const existing = await db
-      .select()
-      .from(localZims)
-      .where(eq(localZims.filePath, filePath))
-      .limit(1);
+      const values = {
+        fileSize: size,
+        bookId: book?.id ?? existing?.bookId ?? null,
+        hasUpdate: Boolean(latest && newest && latest > newest),
+        lastChecked: now,
+      };
 
-    // Use existing bookId if already set, otherwise try to match from catalog
-    const bookId = existing[0]?.bookId ?? catalogMatch[0]?.id ?? null;
-
-    // If we have a preserved bookId, fetch that specific catalog entry for accurate comparison
-    let catalogEntry = catalogMatch[0];
-    if (bookId && bookId !== catalogMatch[0]?.id) {
-      const exactMatch = await db
-        .select()
-        .from(catalogBooks)
-        .where(eq(catalogBooks.id, bookId))
-        .limit(1);
-      if (exactMatch[0]) {
-        catalogEntry = exactMatch[0];
+      if (existing) {
+        tx.update(localZims)
+          .set(values)
+          .where(eq(localZims.id, existing.id))
+          .run();
+      } else {
+        tx.insert(localZims)
+          .values({
+            ...values,
+            filePath,
+            fileName,
+            catalogDate: release,
+            discoveredAt: now,
+          })
+          .run();
       }
     }
 
-    // Use stored catalogDate if available, otherwise fall back to filename date
-    const localDateStr = existing[0]?.catalogDate ?? fileDate;
-
-    // Check if newer version exists in catalog
-    // Parse dates and compare timestamps
-    let hasUpdate = false;
-    if (bookId && catalogEntry?.date && localDateStr) {
-      const catalogTimestamp = new Date(catalogEntry.date).getTime();
-      const localTimestamp = new Date(localDateStr).getTime();
-      hasUpdate = catalogTimestamp > localTimestamp;
+    // Whatever is left no longer exists on disk
+    const removed = [...known.values()].map((zim) => zim.id);
+    if (removed.length > 0) {
+      tx.delete(localZims).where(inArray(localZims.id, removed)).run();
     }
+  });
 
-    if (existing.length > 0) {
-      // Update existing entry - preserve bookId if already set
-      await db
-        .update(localZims)
-        .set({
-          fileSize: fileInfo.size,
-          bookId: existing[0].bookId ?? bookId,
-          hasUpdate,
-          lastChecked: new Date(),
-        })
-        .where(eq(localZims.id, existing[0].id));
-    } else {
-      // Insert new entry (use filename date as catalogDate for manually added files)
-      await db.insert(localZims).values({
-        filePath,
-        fileName,
-        fileSize: fileInfo.size,
-        bookId,
-        catalogDate: fileDate,
-        hasUpdate,
-        discoveredAt: new Date(),
-        lastChecked: new Date(),
-      });
-    }
-  }
-
-  // Remove entries for files that no longer exist
-  for (const entry of currentEntries) {
-    if (!scannedPaths.has(entry.filePath)) {
-      await db.delete(localZims).where(eq(localZims.id, entry.id));
-    }
-  }
-
-  return zimFiles.length;
+  console.log(`Found ${files.length} ZIM files in ${folder}`);
+  await writeKiwixLibrary(folder, getLocalLibrary());
+  return files.length;
 }
 
-/**
- * Get all local ZIM files with their catalog info
- */
-export async function getLocalLibrary() {
-  const results = await db
-    .select({
-      local: localZims,
-      catalog: catalogBooks,
-    })
+export interface LocalZimWithCatalog extends LocalZim {
+  catalogInfo: Book | null;
+  /** A newer release of the same book is also in the library */
+  isOldRelease: boolean;
+}
+
+export function getLocalLibrary(): LocalZimWithCatalog[] {
+  const rows = db
+    .select({ local: localZims, catalog: bookColumns })
     .from(localZims)
     .leftJoin(catalogBooks, eq(localZims.bookId, catalogBooks.id))
-    .orderBy(localZims.fileName);
+    .orderBy(localZims.fileName)
+    .all();
 
-  return results.map((r) => ({
-    ...r.local,
-    catalogInfo: r.catalog,
-  }));
-}
-
-/**
- * Get a single local ZIM file by ID
- */
-export async function getLocalZimById(id: number) {
-  const result = await db
-    .select({
-      local: localZims,
-      catalog: catalogBooks,
-    })
-    .from(localZims)
-    .leftJoin(catalogBooks, eq(localZims.bookId, catalogBooks.id))
-    .where(eq(localZims.id, id))
-    .limit(1);
-
-  if (result.length === 0) return null;
-
-  return {
-    ...result[0].local,
-    catalogInfo: result[0].catalog,
-  };
-}
-
-/**
- * Delete a local ZIM file
- */
-export async function deleteLocalZim(id: number): Promise<void> {
-  const zim = await db
-    .select()
-    .from(localZims)
-    .where(eq(localZims.id, id))
-    .limit(1);
-
-  if (zim.length === 0) {
-    throw new Error(`ZIM file not found: ${id}`);
+  const newest = new Map<string, string>();
+  for (const { local } of rows) {
+    const { series, release } = parseZimName(local.fileName);
+    if (release && release > (newest.get(series) ?? "")) {
+      newest.set(series, release);
+    }
   }
 
-  // Delete the actual file
+  return rows.map(({ local, catalog }) => {
+    const { series, release } = parseZimName(local.fileName);
+    return {
+      ...local,
+      // The join yields a computed hasIcon even when no catalog entry matched
+      catalogInfo: catalog?.id ? (catalog as Book) : null,
+      isOldRelease: release !== null && release < (newest.get(series) ?? ""),
+    };
+  });
+}
+
+export function getLocalZim(id: number): LocalZim | undefined {
+  return db.select().from(localZims).where(eq(localZims.id, id)).get();
+}
+
+/** Delete a ZIM file from disk and from the library */
+export async function deleteLocalZim(zim: LocalZim): Promise<void> {
   try {
-    await unlink(zim[0].filePath);
+    await unlink(zim.filePath);
   } catch (err) {
-    console.error(`Failed to delete file: ${zim[0].filePath}`, err);
+    // Already gone is fine; anything else means the file is still there
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-
-  // Remove from database
-  await db.delete(localZims).where(eq(localZims.id, id));
-}
-
-/**
- * Get count of ZIM files with updates available
- */
-export async function getUpdateCount(): Promise<number> {
-  const result = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(localZims)
-    .where(eq(localZims.hasUpdate, true));
-
-  return result[0]?.count ?? 0;
-}
-
-/**
- * Get total size of all ZIM files in the library (from database)
- */
-export async function getLibraryTotalSize(): Promise<number> {
-  const result = await db
-    .select({ total: sql<number>`COALESCE(SUM(${localZims.fileSize}), 0)` })
-    .from(localZims);
-
-  return result[0]?.total ?? 0;
+  await scanLibrary();
 }
 
 export interface LibraryStatus {
-  inLibrary: boolean;
   hasUpdate: boolean;
-  localZimId: number | null;
+  localZimId: number;
 }
 
-/**
- * Get library status for all books that are in the local library
- * Returns a map of bookId -> LibraryStatus
- */
-export async function getLibraryStatusMap(): Promise<Map<string, LibraryStatus>> {
-  const localItems = await db
+/** Library status by catalog book id, for books that are in the library */
+export function getLibraryStatusMap(): Map<string, LibraryStatus> {
+  const rows = db
     .select({
       id: localZims.id,
       bookId: localZims.bookId,
       hasUpdate: localZims.hasUpdate,
     })
     .from(localZims)
-    .where(sql`${localZims.bookId} IS NOT NULL`);
+    .orderBy(localZims.fileName) // Newest release last, so it wins
+    .all();
 
   const statusMap = new Map<string, LibraryStatus>();
-  for (const item of localItems) {
-    if (item.bookId) {
-      statusMap.set(item.bookId, {
-        inLibrary: true,
-        hasUpdate: item.hasUpdate ?? false,
-        localZimId: item.id,
-      });
+  for (const { id, bookId, hasUpdate } of rows) {
+    if (bookId) {
+      statusMap.set(bookId, { hasUpdate: hasUpdate ?? false, localZimId: id });
     }
   }
-
   return statusMap;
 }

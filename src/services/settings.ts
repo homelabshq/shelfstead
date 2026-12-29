@@ -1,72 +1,41 @@
 import { db, settings } from "../db/index.js";
-import { eq } from "drizzle-orm";
-import { homedir } from "os";
-import { join } from "path";
 
 export interface AppSettings {
   downloadFolder: string;
   kiwixServeUrl: string;
   catalogSyncInterval: string; // cron expression
+  maxConcurrentDownloads: string;
 }
 
+// Used until a value is saved from the settings page
 const DEFAULT_SETTINGS: AppSettings = {
-  downloadFolder: "/app/zim-files",
-  kiwixServeUrl: "http://localhost:8080",
+  downloadFolder: process.env.DOWNLOAD_FOLDER || "/app/zim-files",
+  kiwixServeUrl: process.env.KIWIX_SERVE_URL || "http://localhost:8080",
   catalogSyncInterval: "0 0 * * *", // Daily at midnight
+  maxConcurrentDownloads: "2",
 };
 
-export async function getSetting(key: keyof AppSettings): Promise<string> {
-  const result = await db
-    .select()
-    .from(settings)
-    .where(eq(settings.key, key))
-    .limit(1);
-
-  if (result.length > 0 && result[0].value !== null) {
-    return result[0].value;
-  }
-
-  return DEFAULT_SETTINGS[key];
-}
-
-export async function setSetting(
-  key: keyof AppSettings,
-  value: string
-): Promise<void> {
-  await db
-    .insert(settings)
-    .values({ key, value })
-    .onConflictDoUpdate({
-      target: settings.key,
-      set: { value },
-    });
-}
-
-export async function getAllSettings(): Promise<AppSettings> {
-  const rows = await db.select().from(settings);
-  const settingsMap = new Map(rows.map((r) => [r.key, r.value]));
-
-  return {
-    downloadFolder:
-      settingsMap.get("downloadFolder") ?? DEFAULT_SETTINGS.downloadFolder,
-    kiwixServeUrl:
-      settingsMap.get("kiwixServeUrl") ?? DEFAULT_SETTINGS.kiwixServeUrl,
-    catalogSyncInterval:
-      settingsMap.get("catalogSyncInterval") ??
-      DEFAULT_SETTINGS.catalogSyncInterval,
-  };
-}
-
-export async function initializeDefaults(): Promise<void> {
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    const existing = await db
-      .select()
-      .from(settings)
-      .where(eq(settings.key, key))
-      .limit(1);
-
-    if (existing.length === 0) {
-      await db.insert(settings).values({ key, value });
+export function getAllSettings(): AppSettings {
+  const result = { ...DEFAULT_SETTINGS };
+  for (const { key, value } of db.select().from(settings).all()) {
+    if (value !== null && key in result) {
+      result[key as keyof AppSettings] = value;
     }
   }
+  return result;
+}
+
+export function getSetting(key: keyof AppSettings): string {
+  return getAllSettings()[key];
+}
+
+export function saveSettings(values: AppSettings): void {
+  db.transaction((tx) => {
+    for (const [key, value] of Object.entries(values)) {
+      tx.insert(settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value } })
+        .run();
+    }
+  });
 }

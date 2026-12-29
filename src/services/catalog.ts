@@ -1,9 +1,13 @@
 import { XMLParser } from "fast-xml-parser";
-import { db, catalogBooks, type NewCatalogBook } from "../db/index.js";
-import { eq, like, or, sql } from "drizzle-orm";
-import { access, readFile } from "fs/promises";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
+import {
+  db,
+  catalogBooks,
+  downloads,
+  localZims,
+  type NewCatalogBook,
+} from "../db/index.js";
+import { eq, getTableColumns, isNotNull, sql } from "drizzle-orm";
+import { readFile } from "fs/promises";
 
 const KIWIX_CATALOG_URL =
   "https://download.kiwix.org/library/library_zim.xml";
@@ -26,363 +30,287 @@ interface KiwixBook {
 }
 
 interface KiwixLibrary {
-  library: {
-    book: KiwixBook | KiwixBook[];
-  };
+  library?: { book?: KiwixBook[] } | string;
 }
 
-export async function fetchCatalog(): Promise<string> {
+async function fetchCatalog(): Promise<string> {
   console.log("Fetching Kiwix catalog...");
-  const response = await fetch(KIWIX_CATALOG_URL);
+  const response = await fetch(KIWIX_CATALOG_URL, {
+    signal: AbortSignal.timeout(10 * 60 * 1000),
+  });
   if (!response.ok) {
-    throw new Error(`Failed to fetch catalog: ${response.statusText}`);
+    throw new Error(
+      `Failed to fetch catalog: ${response.status} ${response.statusText}`
+    );
   }
   return response.text();
 }
 
-interface ParsedTags {
-  tags: string | null; // User-facing tags (non-underscore), semicolon-separated
-  category: string | null;
-  hasFtIndex: boolean | null;
-  hasPictures: boolean | null;
-  hasVideos: boolean | null;
-  hasDetails: boolean | null;
-}
-
-function parseTagsString(tagsString: string | undefined): ParsedTags {
-  if (!tagsString) {
-    return {
-      tags: null,
-      category: null,
-      hasFtIndex: null,
-      hasPictures: null,
-      hasVideos: null,
-      hasDetails: null,
-    };
-  }
-
-  const tagParts = tagsString.split(";").map((t) => t.trim()).filter(Boolean);
+function parseTagsString(tagsString: string | undefined) {
   const userTags: string[] = [];
-  let category: string | null = null;
-  let hasFtIndex: boolean | null = null;
-  let hasPictures: boolean | null = null;
-  let hasVideos: boolean | null = null;
-  let hasDetails: boolean | null = null;
+  const special = new Map<string, string>();
 
-  for (const tag of tagParts) {
-    if (tag.startsWith("_category:")) {
-      category = tag.slice("_category:".length);
-    } else if (tag.startsWith("_ftindex:")) {
-      hasFtIndex = tag.slice("_ftindex:".length) === "yes";
-    } else if (tag.startsWith("_pictures:")) {
-      hasPictures = tag.slice("_pictures:".length) === "yes";
-    } else if (tag.startsWith("_videos:")) {
-      hasVideos = tag.slice("_videos:".length) === "yes";
-    } else if (tag.startsWith("_details:")) {
-      hasDetails = tag.slice("_details:".length) === "yes";
-    } else if (!tag.startsWith("_")) {
-      // Only include non-underscore tags as user-facing tags
+  for (const tag of splitList(tagsString, ";")) {
+    if (tag.startsWith("_")) {
+      const separator = tag.indexOf(":");
+      if (separator > 0) {
+        special.set(tag.slice(1, separator), tag.slice(separator + 1));
+      }
+    } else {
       userTags.push(tag);
     }
   }
 
+  const flag = (name: string) =>
+    special.has(name) ? special.get(name) === "yes" : null;
+
   return {
     tags: userTags.length > 0 ? userTags.join(";") : null,
-    category,
-    hasFtIndex,
-    hasPictures,
-    hasVideos,
-    hasDetails,
+    category: special.get("category") ?? null,
+    hasFtIndex: flag("ftindex"),
+    hasPictures: flag("pictures"),
+    hasVideos: flag("videos"),
+    hasDetails: flag("details"),
   };
 }
 
-export function parseCatalog(xml: string): NewCatalogBook[] {
+function splitList(value: string | null | undefined, separator: string) {
+  return (value ?? "")
+    .split(separator)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function parseCatalog(xml: string): NewCatalogBook[] {
+  // A cut-off response would otherwise parse fine and look like a smaller catalog
+  if (!xml.trimEnd().endsWith("</library>")) {
+    throw new Error("Catalog is incomplete or not a Kiwix library file");
+  }
+
   const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
+    isArray: (name) => name === "book",
   });
 
-  const result = parser.parse(xml) as KiwixLibrary;
-  const books = Array.isArray(result.library.book)
-    ? result.library.book
-    : [result.library.book];
-
-  return books.map((book) => {
-    const parsedTags = parseTagsString(book["@_tags"]);
-
-    return {
-      id: book["@_id"],
-      name: book["@_name"],
-      title: book["@_title"],
-      description: book["@_description"] ?? null,
-      language: book["@_language"] ?? null,
-      creator: book["@_creator"] ?? null,
-      publisher: book["@_publisher"] ?? null,
-      date: book["@_date"] ?? null,
-      size: book["@_size"] ? parseInt(book["@_size"], 10) : null,
-      url: book["@_url"] ?? null,
-      favicon: book["@_favicon"] ?? null,
-      tags: parsedTags.tags,
-      category: parsedTags.category,
-      hasFtIndex: parsedTags.hasFtIndex,
-      hasPictures: parsedTags.hasPictures,
-      hasVideos: parsedTags.hasVideos,
-      hasDetails: parsedTags.hasDetails,
-      mediaCount: book["@_mediaCount"]
-        ? parseInt(book["@_mediaCount"], 10)
-        : null,
-      articleCount: book["@_articleCount"]
-        ? parseInt(book["@_articleCount"], 10)
-        : null,
-      syncedAt: new Date(),
-    };
-  });
-}
-
-export async function syncCatalogFromFile(filePath: string): Promise<number> {
-  try {
-    await access(filePath);
-  } catch {
-    throw new Error(`File not found: ${filePath}`);
+  const { library } = parser.parse(xml) as KiwixLibrary;
+  const books = typeof library === "object" ? (library.book ?? []) : [];
+  if (books.length === 0) {
+    throw new Error("Catalog contains no books");
   }
-  const xml = await readFile(filePath, "utf-8");
-  return syncCatalogFromXml(xml);
+
+  const syncedAt = new Date();
+  const toInt = (value: string | undefined) =>
+    value ? parseInt(value, 10) : null;
+
+  return books.map((book) => ({
+    id: book["@_id"],
+    name: book["@_name"],
+    title: book["@_title"],
+    description: book["@_description"] ?? null,
+    language: book["@_language"] ?? null,
+    creator: book["@_creator"] ?? null,
+    publisher: book["@_publisher"] ?? null,
+    date: book["@_date"] ?? null,
+    size: toInt(book["@_size"]),
+    url: book["@_url"] ?? null,
+    favicon: book["@_favicon"] ?? null,
+    ...parseTagsString(book["@_tags"]),
+    mediaCount: toInt(book["@_mediaCount"]),
+    articleCount: toInt(book["@_articleCount"]),
+    syncedAt,
+  }));
 }
 
-async function syncCatalogFromXml(xml: string): Promise<number> {
+/** Replace the stored catalog with the given library XML */
+export function syncCatalogFromXml(xml: string): number {
   const books = parseCatalog(xml);
   console.log(`Syncing ${books.length} books to database...`);
 
-  // Upsert each book
-  for (const book of books) {
-    await db
-      .insert(catalogBooks)
-      .values(book)
-      .onConflictDoUpdate({
-        target: catalogBooks.id,
-        set: {
-          name: book.name,
-          title: book.title,
-          description: book.description,
-          language: book.language,
-          creator: book.creator,
-          publisher: book.publisher,
-          date: book.date,
-          size: book.size,
-          url: book.url,
-          favicon: book.favicon,
-          tags: book.tags,
-          category: book.category,
-          hasFtIndex: book.hasFtIndex,
-          hasPictures: book.hasPictures,
-          hasVideos: book.hasVideos,
-          hasDetails: book.hasDetails,
-          mediaCount: book.mediaCount,
-          articleCount: book.articleCount,
-          syncedAt: book.syncedAt,
-        },
-      });
-  }
+  const { id: _id, ...updatable } = getTableColumns(catalogBooks);
+  const overwrite = Object.fromEntries(
+    Object.entries(updatable).map(([key, column]) => [
+      key,
+      sql.raw(`excluded.${column.name}`),
+    ])
+  );
 
+  // One transaction: far fewer disk syncs, and a failure keeps the old catalog
+  db.transaction((tx) => {
+    const batchSize = 200;
+    for (let i = 0; i < books.length; i += batchSize) {
+      tx.insert(catalogBooks)
+        .values(books.slice(i, i + batchSize))
+        .onConflictDoUpdate({ target: catalogBooks.id, set: overwrite })
+        .run();
+    }
+
+    // Drop releases Kiwix has replaced. Ones our own records point to are kept
+    // for their title, but lose their sync time to mark them as outdated.
+    const outdated = sql`id NOT IN (
+      SELECT value FROM json_each(${JSON.stringify(books.map((book) => book.id))})
+    )`;
+    tx.run(sql`
+      DELETE FROM ${catalogBooks}
+      WHERE ${outdated}
+        AND id NOT IN (SELECT book_id FROM ${downloads} WHERE book_id IS NOT NULL)
+        AND id NOT IN (SELECT book_id FROM ${localZims} WHERE book_id IS NOT NULL)
+    `);
+    tx.update(catalogBooks).set({ syncedAt: null }).where(outdated).run();
+  });
+
+  cache = null;
   console.log("Catalog sync complete!");
   return books.length;
 }
 
-export async function syncCatalog(): Promise<number> {
-  const xml = await fetchCatalog();
-  return syncCatalogFromXml(xml);
+export async function syncCatalogFromFile(filePath: string): Promise<number> {
+  return syncCatalogFromXml(await readFile(filePath, "utf-8"));
 }
 
-export interface SearchOptions {
+export async function syncCatalog(): Promise<number> {
+  return syncCatalogFromXml(await fetchCatalog());
+}
+
+// Icons make up ~90% of the catalog, so they are only read when requested
+const { favicon: _favicon, ...columnsWithoutIcon } =
+  getTableColumns(catalogBooks);
+
+export const bookColumns = {
+  ...columnsWithoutIcon,
+  hasIcon: sql<number>`${catalogBooks.favicon} IS NOT NULL`,
+};
+
+export function getBookById(id: string) {
+  return db
+    .select(bookColumns)
+    .from(catalogBooks)
+    .where(eq(catalogBooks.id, id))
+    .get();
+}
+
+export type Book = NonNullable<ReturnType<typeof getBookById>>;
+
+export function getBookIcon(id: string): Buffer | null {
+  const row = db
+    .select({ favicon: catalogBooks.favicon })
+    .from(catalogBooks)
+    .where(eq(catalogBooks.id, id))
+    .get();
+  return row?.favicon ? Buffer.from(row.favicon, "base64") : null;
+}
+
+interface IndexedBook {
+  book: Book;
+  text: string;
+  languages: string[];
+  tags: string[];
+}
+
+interface CatalogCache {
+  entries: IndexedBook[];
+  languages: string[];
+  categories: string[];
+  lastSync: Date | null;
+}
+
+let cache: CatalogCache | null = null;
+
+/** Lowercase and strip accents so "ecole" finds "École" */
+function normalize(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+function sortedUnique(values: Iterable<string>): string[] {
+  return [...new Set(values)].sort();
+}
+
+/** The current catalog, kept in memory so browsing never scans the database */
+function getCatalog(): CatalogCache {
+  if (cache) return cache;
+
+  const books = db
+    .select(bookColumns)
+    .from(catalogBooks)
+    .where(isNotNull(catalogBooks.syncedAt))
+    .all();
+  const lastSync = books.reduce(
+    (latest, book) => Math.max(latest, book.syncedAt?.getTime() ?? 0),
+    0
+  );
+
+  const collator = new Intl.Collator("en", { numeric: true });
+  const entries = books
+    .sort(
+      (a, b) =>
+        collator.compare(a.title, b.title) || (a.url ?? "").localeCompare(b.url ?? "")
+    )
+    .map((book) => ({
+      book,
+      text: normalize(`${book.title}\n${book.description ?? ""}\n${book.name}`),
+      languages: splitList(book.language, ","),
+      tags: splitList(book.tags, ";"),
+    }));
+
+  cache = {
+    entries,
+    languages: sortedUnique(entries.flatMap((entry) => entry.languages)),
+    categories: sortedUnique(entries.flatMap((entry) => entry.book.category ?? [])),
+    lastSync: lastSync > 0 ? new Date(lastSync) : null,
+  };
+  return cache;
+}
+
+export function getCurrentBooks(): Book[] {
+  return getCatalog().entries.map((entry) => entry.book);
+}
+
+export function getCatalogStats() {
+  const { entries, lastSync } = getCatalog();
+  return { totalBooks: entries.length, lastSync };
+}
+
+export function getUniqueLanguages(): string[] {
+  return getCatalog().languages;
+}
+
+export function getUniqueCategories(): string[] {
+  return getCatalog().categories;
+}
+
+export interface SearchFilters {
   query?: string;
   language?: string;
   category?: string;
-  tags?: string[]; // Filter by tags (all must match)
-  limit?: number;
-  offset?: number;
+  tags?: string[]; // Books matching any of these tags
 }
 
-function buildSearchConditions(options: SearchOptions) {
-  const { query, language, category, tags } = options;
-  const conditions = [];
+/** Every search word has to appear somewhere in the title, description or name */
+export function searchBooks(filters: SearchFilters): Book[] {
+  const { language, category, tags = [] } = filters;
+  const words = splitList(normalize(filters.query ?? ""), " ");
 
-  if (query) {
-    conditions.push(
-      or(
-        like(catalogBooks.title, `%${query}%`),
-        like(catalogBooks.description, `%${query}%`),
-        like(catalogBooks.name, `%${query}%`)
-      )
-    );
-  }
-
-  if (language) {
-    // Use LIKE to match language in comma-separated list (e.g., "eng,zho" contains "eng")
-    conditions.push(like(catalogBooks.language, `%${language}%`));
-  }
-
-  if (category) {
-    conditions.push(eq(catalogBooks.category, category));
-  }
-
-  // Filter by tags - book must have any of the selected tags (OR)
-  if (tags && tags.length > 0) {
-    const tagConditions = tags.map((tag) => like(catalogBooks.tags, `%${tag}%`));
-    conditions.push(or(...tagConditions));
-  }
-
-  return conditions;
+  return getCatalog()
+    .entries.filter(
+      (entry) =>
+        (!language || entry.languages.includes(language)) &&
+        (!category || entry.book.category === category) &&
+        (tags.length === 0 || tags.some((tag) => entry.tags.includes(tag))) &&
+        words.every((word) => entry.text.includes(word))
+    )
+    .map((entry) => entry.book);
 }
 
-export async function searchBooks(options: SearchOptions = {}) {
-  const { limit = 50, offset = 0 } = options;
-  const conditions = buildSearchConditions(options);
-
-  const baseQuery = db.select().from(catalogBooks).$dynamic();
-
-  if (conditions.length > 0) {
-    return baseQuery.where(sql`${sql.join(conditions, sql` AND `)}`).limit(limit).offset(offset);
-  }
-
-  return baseQuery.limit(limit).offset(offset);
-}
-
-export async function countBooks(options: Omit<SearchOptions, 'limit' | 'offset'> = {}): Promise<number> {
-  const conditions = buildSearchConditions(options);
-
-  const baseQuery = db.select({ count: sql<number>`count(*)` }).from(catalogBooks).$dynamic();
-
-  let result;
-  if (conditions.length > 0) {
-    result = await baseQuery.where(sql`${sql.join(conditions, sql` AND `)}`);
-  } else {
-    result = await baseQuery;
-  }
-
-  return result[0]?.count ?? 0;
-}
-
-export async function getBookById(id: string) {
-  const result = await db
-    .select()
-    .from(catalogBooks)
-    .where(eq(catalogBooks.id, id))
-    .limit(1);
-
-  return result[0] ?? null;
-}
-
-export async function getBookByName(name: string) {
-  const result = await db
-    .select()
-    .from(catalogBooks)
-    .where(eq(catalogBooks.name, name))
-    .limit(1);
-
-  return result[0] ?? null;
-}
-
-export async function getCatalogStats() {
-  const result = await db
-    .select({
-      count: sql<number>`count(*)`,
-      lastSync: sql<number>`max(${catalogBooks.syncedAt})`,
-    })
-    .from(catalogBooks);
-
-  // Convert Unix timestamp (seconds) to Date
-  const lastSyncTimestamp = result[0]?.lastSync;
-  const lastSync = lastSyncTimestamp ? new Date(lastSyncTimestamp * 1000) : null;
-
-  return {
-    totalBooks: result[0]?.count ?? 0,
-    lastSync,
-  };
-}
-
-export async function getUniqueLanguages(): Promise<string[]> {
-  const result = await db
-    .select({ language: catalogBooks.language })
-    .from(catalogBooks)
-    .where(sql`${catalogBooks.language} IS NOT NULL`);
-
-  // Split comma-separated languages and collect unique codes
-  const languages = new Set<string>();
-  for (const row of result) {
-    if (row.language) {
-      // Split by comma and add each language
-      const parts = row.language.split(",").map((l) => l.trim());
-      for (const lang of parts) {
-        if (lang) languages.add(lang);
-      }
-    }
-  }
-
-  return Array.from(languages).sort();
-}
-
-export async function getUniqueCategories(): Promise<string[]> {
-  const result = await db
-    .selectDistinct({ category: catalogBooks.category })
-    .from(catalogBooks)
-    .where(sql`${catalogBooks.category} IS NOT NULL`);
-
-  return result.map((r) => r.category!).sort();
-}
-
-export async function getUniqueTags(): Promise<string[]> {
-  const result = await db
-    .select({ tags: catalogBooks.tags })
-    .from(catalogBooks)
-    .where(sql`${catalogBooks.tags} IS NOT NULL`);
-
-  // Parse semicolon-separated tags and collect unique ones
-  const tags = new Set<string>();
-  for (const row of result) {
-    if (row.tags) {
-      const parts = row.tags.split(";").map((t) => t.trim());
-      for (const tag of parts) {
-        if (tag) tags.add(tag);
-      }
-    }
-  }
-
-  return Array.from(tags).sort();
-}
-
-export interface TagFilterOptions {
-  language?: string;
-  category?: string;
-}
-
-export async function getAvailableTags(options: TagFilterOptions = {}): Promise<string[]> {
-  const { language, category } = options;
-
-  const conditions = [sql`${catalogBooks.tags} IS NOT NULL`];
-
-  if (language) {
-    conditions.push(like(catalogBooks.language, `%${language}%`));
-  }
-
-  if (category) {
-    conditions.push(eq(catalogBooks.category, category));
-  }
-
-  const result = await db
-    .select({ tags: catalogBooks.tags })
-    .from(catalogBooks)
-    .where(sql`${sql.join(conditions, sql` AND `)}`);
-
-  // Parse semicolon-separated tags and collect unique ones
-  const tags = new Set<string>();
-  for (const row of result) {
-    if (row.tags) {
-      const parts = row.tags.split(";").map((t) => t.trim());
-      for (const tag of parts) {
-        if (tag) tags.add(tag);
-      }
-    }
-  }
-
-  return Array.from(tags).sort();
+export function getAvailableTags(
+  filters: Pick<SearchFilters, "language" | "category">
+): string[] {
+  const { language, category } = filters;
+  return sortedUnique(
+    getCatalog().entries.flatMap((entry) =>
+      (!language || entry.languages.includes(language)) &&
+      (!category || entry.book.category === category)
+        ? entry.tags
+        : []
+    )
+  );
 }

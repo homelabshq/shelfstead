@@ -25,7 +25,7 @@ export const catalogBooks = sqliteTable("catalog_books", {
   hasDetails: integer("has_details", { mode: "boolean" }),
   mediaCount: integer("media_count"),
   articleCount: integer("article_count"),
-  syncedAt: integer("synced_at", { mode: "timestamp" }),
+  syncedAt: integer("synced_at", { mode: "timestamp" }), // Null once Kiwix has replaced this release
 });
 
 export const downloads = sqliteTable("downloads", {
@@ -37,7 +37,7 @@ export const downloads = sqliteTable("downloads", {
   filePath: text("file_path"),
   bytesDownloaded: integer("bytes_downloaded").default(0),
   totalBytes: integer("total_bytes"),
-  pid: integer("pid"),
+  pid: integer("pid"), // No longer used; kept so older versions can open the database
   startedAt: integer("started_at", { mode: "timestamp" }),
   completedAt: integer("completed_at", { mode: "timestamp" }),
   error: text("error"),
@@ -49,7 +49,7 @@ export const localZims = sqliteTable("local_zims", {
   fileName: text("file_name").notNull(),
   fileSize: integer("file_size"),
   bookId: text("book_id").references(() => catalogBooks.id),
-  catalogDate: text("catalog_date"), // Date from catalog when downloaded (YYYY-MM-DD)
+  catalogDate: text("catalog_date"), // Release period from the file name (e.g. 2026-08)
   hasUpdate: integer("has_update", { mode: "boolean" }).default(false),
   discoveredAt: integer("discovered_at", { mode: "timestamp" }),
   lastChecked: integer("last_checked", { mode: "timestamp" }),

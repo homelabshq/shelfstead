@@ -1,8 +1,15 @@
 node_modules
+.pnpm-store
 dist
 data
+zim-files
+screenshots
+example-library-xml
+test
 *.db
 .git
+.github
+.devcontainer
 .gitignore
 *.md
 docker-compose*.yml

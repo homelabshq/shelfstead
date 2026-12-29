@@ -1,5 +1,15 @@
 import type { FC, PropsWithChildren } from "hono/jsx";
 import { css, Style } from "hono/css";
+import { raw } from "hono/html";
+
+// htmx ignores error responses, which would leave a failed click looking like
+// nothing happened. Background polling (GET) stays quiet.
+const SHOW_ERRORS = `
+  document.body.addEventListener("htmx:responseError", (event) => {
+    if (event.detail.requestConfig.verb === "get") return;
+    alert(event.detail.xhr.responseText || "Something went wrong");
+  });
+`;
 
 type LayoutProps = PropsWithChildren<{
   title?: string;
@@ -19,8 +29,6 @@ export const Layout: FC<LayoutProps> = ({
         <title>{title}</title>
         <link rel="stylesheet" href="/styles/bootstrap.min.css" />
         <script src="/scripts/htmx.min.js"></script>
-        <script defer src="/scripts/alpine-persist.min.js"></script>
-        <script defer src="/scripts/alpine.min.js"></script>
         <Style>{css`
           .htmx-indicator {
             opacity: 0;
@@ -86,6 +94,7 @@ export const Layout: FC<LayoutProps> = ({
         </nav>
         <main class="container mt-4">{children}</main>
         <script src="/scripts/bootstrap.bundle.min.js"></script>
+        <script>{raw(SHOW_ERRORS)}</script>
       </body>
     </html>
   );

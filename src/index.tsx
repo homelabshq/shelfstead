@@ -1,7 +1,14 @@
 import { Hono } from "hono";
+import { compress } from "hono/compress";
+import { csrf } from "hono/csrf";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { initializeDefaults } from "./services/settings.js";
+import {
+  resumeInterruptedDownloads,
+  stopAllDownloads,
+} from "./services/downloader.js";
+import { scanLibrary } from "./services/library.js";
+import { scheduleCatalogSync, syncIfEmpty } from "./services/scheduler.js";
 
 import browseRoutes from "./routes/browse.js";
 import downloadsRoutes from "./routes/downloads.js";
@@ -10,11 +17,25 @@ import settingsRoutes from "./routes/settings.js";
 
 const app = new Hono();
 
-// Serve static files from public directory
-app.use("/*", serveStatic({ root: "./public" }));
+app.get("/health", (c) => c.text("ok"));
 
-// Initialize default settings
-initializeDefaults().catch(console.error);
+app.use(compress());
+
+// There is no login, so stop other websites from submitting forms to the app.
+// Only hosts are compared because a reverse proxy may terminate HTTPS.
+app.use(
+  csrf({
+    origin: (origin, c) =>
+      URL.canParse(origin) && new URL(origin).host === c.req.header("host"),
+  })
+);
+
+const staticFiles = serveStatic({
+  root: "./public",
+  onFound: (_path, c) => c.header("Cache-Control", "public, max-age=86400"),
+});
+app.use("/scripts/*", staticFiles);
+app.use("/styles/*", staticFiles);
 
 // Home page - redirect to browse
 app.get("/", (c) => c.redirect("/browse"));
@@ -25,6 +46,31 @@ app.route("/downloads", downloadsRoutes);
 app.route("/library", libraryRoutes);
 app.route("/settings", settingsRoutes);
 
-const port = 3000;
-console.log(`Server running at http://localhost:${port}`);
-serve({ fetch: app.fetch, port });
+app.onError((err, c) => {
+  // Thrown by middleware such as csrf, with the response to send
+  if ("getResponse" in err) return err.getResponse();
+  console.error(`${c.req.method} ${c.req.path} failed:`, err);
+  return c.text(err.message, 500);
+});
+
+// Moves partial files out of the way, so it has to run before the scan
+resumeInterruptedDownloads();
+await scanLibrary().catch((err) =>
+  console.error("Could not scan the library:", err)
+);
+scheduleCatalogSync();
+syncIfEmpty();
+
+const port = Number(process.env.PORT) || 3000;
+const server = serve({ fetch: app.fetch, port }, () =>
+  console.log(`Server running at http://localhost:${port}`)
+);
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    console.log("Shutting down...");
+    stopAllDownloads();
+    server.close();
+    process.exit(0);
+  });
+}

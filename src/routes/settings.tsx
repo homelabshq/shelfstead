@@ -1,31 +1,39 @@
 import { Hono } from "hono";
+import cron from "node-cron";
+import { access, constants, mkdir } from "fs/promises";
+import { isAbsolute } from "path";
 import { Layout } from "../components/Layout.js";
 import {
   getAllSettings,
-  setSetting,
-  initializeDefaults,
+  saveSettings,
+  type AppSettings,
 } from "../services/settings.js";
-import { syncCatalog, getCatalogStats } from "../services/catalog.js";
+import { getCatalogStats } from "../services/catalog.js";
+import { processQueue } from "../services/downloader.js";
+import { scanLibrary } from "../services/library.js";
+import { refreshCatalog, scheduleCatalogSync } from "../services/scheduler.js";
 import { getDiskSpace, formatBytes } from "../services/disk.js";
 
 const app = new Hono();
 
-app.get("/", async (c) => {
-  await initializeDefaults();
-  const settings = await getAllSettings();
-  const catalogStats = await getCatalogStats();
+async function SettingsPage({
+  settings,
+  error,
+}: {
+  settings: AppSettings;
+  error?: string;
+}) {
+  const catalogStats = getCatalogStats();
+  const diskInfo = await getDiskSpace(getAllSettings().downloadFolder).catch(
+    () => null
+  );
 
-  let diskInfo = null;
-  try {
-    diskInfo = await getDiskSpace(settings.downloadFolder);
-  } catch (err) {
-    // Folder might not exist yet
-  }
-
-  return c.html(
+  return (
     <Layout title="Settings - ZIM Library" activeNav="settings">
       <h1>Settings</h1>
       <p class="text-muted mb-4">Configure your ZIM Library Manager.</p>
+
+      {error && <div class="alert alert-danger">{error}</div>}
 
       <div class="row">
         <div class="col-md-8">
@@ -68,6 +76,42 @@ app.get("/", async (c) => {
                   </div>
                 </div>
 
+                <div class="mb-3">
+                  <label for="maxConcurrentDownloads" class="form-label">
+                    Simultaneous Downloads
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    class="form-control"
+                    id="maxConcurrentDownloads"
+                    name="maxConcurrentDownloads"
+                    value={settings.maxConcurrentDownloads}
+                  />
+                  <div class="form-text">
+                    Further downloads wait in the queue.
+                  </div>
+                </div>
+
+                <div class="mb-3">
+                  <label for="catalogSyncInterval" class="form-label">
+                    Catalog Sync Schedule
+                  </label>
+                  <input
+                    type="text"
+                    class="form-control"
+                    id="catalogSyncInterval"
+                    name="catalogSyncInterval"
+                    value={settings.catalogSyncInterval}
+                  />
+                  <div class="form-text">
+                    Cron expression in the server's time zone (e.g., 0 0 * * *
+                    for every day at midnight). Also checks your library for
+                    updates.
+                  </div>
+                </div>
+
                 <button type="submit" class="btn btn-primary">
                   Save Settings
                 </button>
@@ -99,6 +143,7 @@ app.get("/", async (c) => {
                   hx-swap="innerHTML"
                   hx-target="#sync-result"
                   hx-indicator="#sync-spinner"
+                  hx-disabled-elt="this"
                 >
                   <span
                     id="sync-spinner"
@@ -112,7 +157,7 @@ app.get("/", async (c) => {
 
               <div class="alert alert-info mt-3 mb-0">
                 <small>
-                  The catalog is ~19MB and contains thousands of ZIM files
+                  The catalog is ~20 MB and contains thousands of ZIM files
                   available from Kiwix.
                 </small>
               </div>
@@ -161,24 +206,65 @@ app.get("/", async (c) => {
       </div>
     </Layout>
   );
-});
+}
+
+/** Returns what is wrong with the settings, or null if they can be saved */
+async function validate(settings: AppSettings): Promise<string | null> {
+  const { downloadFolder, kiwixServeUrl } = settings;
+
+  if (!isAbsolute(downloadFolder)) {
+    return "The download folder has to be an absolute path.";
+  }
+  try {
+    await mkdir(downloadFolder, { recursive: true });
+    await access(downloadFolder, constants.W_OK);
+  } catch (err) {
+    return `The download folder is not writable: ${(err as Error).message}`;
+  }
+
+  if (!/^https?:\/\//.test(kiwixServeUrl) || !URL.canParse(kiwixServeUrl)) {
+    return "The Kiwix-Serve URL has to start with http:// or https://.";
+  }
+
+  const parallel = Number(settings.maxConcurrentDownloads);
+  if (!Number.isInteger(parallel) || parallel < 1 || parallel > 10) {
+    return "Simultaneous downloads has to be a number from 1 to 10.";
+  }
+
+  if (!cron.validate(settings.catalogSyncInterval)) {
+    return "The catalog sync schedule is not a valid cron expression.";
+  }
+
+  return null;
+}
+
+app.get("/", (c) => c.html(<SettingsPage settings={getAllSettings()} />));
 
 app.post("/", async (c) => {
   const body = await c.req.parseBody();
+  const settings = getAllSettings();
+  for (const key of Object.keys(settings) as (keyof AppSettings)[]) {
+    const value = body[key];
+    if (typeof value === "string") settings[key] = value.trim();
+  }
+  settings.kiwixServeUrl = settings.kiwixServeUrl.replace(/\/+$/, "");
 
-  if (body.downloadFolder) {
-    await setSetting("downloadFolder", body.downloadFolder as string);
+  const error = await validate(settings);
+  if (error) {
+    return c.html(<SettingsPage settings={settings} error={error} />, 400);
   }
-  if (body.kiwixServeUrl) {
-    await setSetting("kiwixServeUrl", body.kiwixServeUrl as string);
-  }
+
+  saveSettings(settings);
+  scheduleCatalogSync();
+  processQueue();
+  await scanLibrary();
 
   return c.redirect("/settings");
 });
 
 app.post("/sync", async (c) => {
   try {
-    const count = await syncCatalog();
+    const count = await refreshCatalog();
     return c.html(
       <div class="alert alert-success">
         Successfully synced {count.toLocaleString()} books from Kiwix catalog!
@@ -187,7 +273,7 @@ app.post("/sync", async (c) => {
   } catch (err) {
     return c.html(
       <div class="alert alert-danger">
-        Failed to sync catalog: {String(err)}
+        Failed to sync catalog: {(err as Error).message}
       </div>
     );
   }
