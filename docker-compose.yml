@@ -1,7 +1,7 @@
 # Settings go in a .env file next to this one, see the README.
 services:
-  zim-library-manager:
-    image: ghcr.io/homelabshq/zim-library-manager:latest
+  shelfstead:
+    image: ghcr.io/homelabshq/shelfstead:latest
     # Files are created as this user. It has to own the data and ZIM folders.
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
@@ -17,7 +17,7 @@ services:
 
   kiwix-serve:
     image: ghcr.io/kiwix/kiwix-serve:latest
-    # The library file is maintained by zim-library-manager. Monitoring it makes
+    # The library file is maintained by shelfstead. Monitoring it makes
     # new downloads show up without restarting kiwix-serve.
     command: --library /data/kiwix-library.opds --monitorLibrary
     ports:
@@ -25,6 +25,6 @@ services:
     volumes:
       - ${ZIM_DIR:-./zim-files}:/data:ro
     depends_on:
-      zim-library-manager:
+      shelfstead:
         condition: service_healthy
     restart: unless-stopped

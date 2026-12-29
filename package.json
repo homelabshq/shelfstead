@@ -1,7 +1,7 @@
 {
-  "name": "zim-library-manager",
+  "name": "shelfstead",
   "version": "1.0.0",
-  "description": "A web app for managing Kiwix ZIM file downloads",
+  "description": "Find, download and keep Wikipedia, manuals, books and websites for reading offline",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.tsx",
@@ -13,9 +13,22 @@
     "db:studio": "drizzle-kit studio",
     "download-libs": "tsx scripts/download-client-libs.ts"
   },
-  "keywords": [],
-  "author": "",
-  "license": "MIT",
+  "keywords": [
+    "kiwix",
+    "zim",
+    "offline",
+    "self-hosted",
+    "homelab"
+  ],
+  "author": "Kanishk Pachauri",
+  "homepage": "https://github.com/homelabshq/shelfstead",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/homelabshq/shelfstead.git"
+  },
+  "bugs": "https://github.com/homelabshq/shelfstead/issues",
+  "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "packageManager": "pnpm@10.24.0",
   "dependencies": {
     "@hono/node-server": "^2.2.0",

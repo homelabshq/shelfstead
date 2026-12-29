@@ -61,10 +61,18 @@ pnpm start
 
 ### Browse
 - `GET /browse` - Browse page
-- `GET /browse/search` - Further search results (HTMX partial)
-- `GET /browse/icon/:bookId` - Book icon
-- `POST /browse/download/:bookId` - Start download
-- `GET /browse/download/:bookId/status` - Download progress (HTMX partial)
+- `GET /browse/more` - Further search results (HTMX partial)
+- `GET /browse/icon/:id` - Book icon
+- `POST /browse/download` - Start download
+- `GET /browse/progress/:id` - Download progress of a book, or its buttons once the download has ended (HTMX partial)
+
+### Sources
+- `GET /sources` - Sources page
+- `POST /sources/website` - Have Zimit save a website
+- `POST /sources/link` - Download a ZIM file from a link
+- `GET /sources/archive` - Search the Internet Archive (HTMX partial)
+- `GET /sources/archive/files` - ZIM files of an upload (HTMX partial)
+- `POST /sources/archive/download` - Download a file of an upload
 
 ### Downloads
 - `GET /downloads` - Downloads page
@@ -73,6 +81,8 @@ pnpm start
 - `POST /downloads/:id/resume` - Resume or retry download
 - `POST /downloads/:id/cancel` - Cancel download
 - `DELETE /downloads/:id` - Remove from list
+- `POST /downloads/website/:taskId/retry` - Check a failed website again
+- `DELETE /downloads/website/:taskId` - Stop saving a website, or remove it from the list
 
 ### Library
 - `GET /library` - Library page
@@ -93,7 +103,7 @@ pnpm start
 ## How Downloads Work
 
 1. Clicking "Download" adds the book to the queue
-2. When a slot is free, the app fetches the meta4 file from Kiwix, which lists the mirrors and the exact size
+2. When a slot is free, the app fetches the meta4 file from Kiwix, which lists the mirrors and the exact size. Files from other sources have a single address instead
 3. aria2, which runs in the background and is controlled over RPC, downloads from all mirrors to `<name>.zim.part`. It checks every piece against its checksum and keeps track of finished pieces in `<name>.zim.part.aria2`
 4. The file is renamed to `<name>.zim` and the library is rescanned
 5. If the book is set to replace old versions, they are deleted
@@ -103,3 +113,7 @@ Pausing stops the transfer and keeps the partial file; resuming queues the downl
 ## How Updates Are Detected
 
 Kiwix gives every release a new catalog id, so ids can't link a file to its successor. Files and catalog entries are matched by file name without the date (`wikipedia_en_all_maxi`), and the date tells which is newer.
+
+## License of Contributions
+
+Contributions are licensed under both MIT and Apache 2.0, like the project itself, unless you say otherwise.
