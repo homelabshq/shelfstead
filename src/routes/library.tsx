@@ -10,6 +10,7 @@ import {
 import { startDownload } from "../services/downloader.js";
 import { formatBytes } from "../services/disk.js";
 import { getSetting } from "../services/settings.js";
+import { getKiwixUrl } from "../services/kiwix-url.js";
 
 const app = new Hono();
 
@@ -110,9 +111,9 @@ function ZimCard({
 }
 
 /** Everything that changes with the library. Every action re-renders all of it. */
-function LibraryView() {
+function LibraryView({ host }: { host: string | undefined }) {
   const zims = getLocalLibrary();
-  const kiwixServeUrl = getSetting("kiwixServeUrl");
+  const kiwixServeUrl = getKiwixUrl(host);
   const totalSize = zims.reduce((sum, zim) => sum + (zim.fileSize ?? 0), 0);
   const updateCount = zims.filter(
     (zim) => zim.hasUpdate && !zim.isOldRelease
@@ -175,14 +176,14 @@ function LibraryView() {
 app.get("/", (c) =>
   c.html(
     <Layout title="Library - ZIM Library" activeNav="library">
-      <LibraryView />
+      <LibraryView host={c.req.header("host")} />
     </Layout>
   )
 );
 
 app.post("/scan", async (c) => {
   await scanLibrary();
-  return c.html(<LibraryView />);
+  return c.html(<LibraryView host={c.req.header("host")} />);
 });
 
 app.post("/:id/update", async (c) => {
@@ -198,7 +199,7 @@ app.post("/:id/update", async (c) => {
 app.delete("/:id", async (c) => {
   const zim = getLocalZim(Number(c.req.param("id")));
   if (zim) await deleteLocalZim(zim);
-  return c.html(<LibraryView />);
+  return c.html(<LibraryView host={c.req.header("host")} />);
 });
 
 export default app;

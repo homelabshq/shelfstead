@@ -8,7 +8,8 @@ services:
       - "${APP_PORT:-3000}:3000"
     environment:
       TZ: ${TZ:-UTC}
-      KIWIX_SERVE_URL: ${KIWIX_SERVE_URL:-http://localhost:${KIWIX_PORT:-8080}}
+      KIWIX_PORT: ${KIWIX_PORT:-8080}
+      KIWIX_SERVE_URL: ${KIWIX_SERVE_URL:-}
     volumes:
       - ./data:/app/data
       - ${ZIM_DIR:-./zim-files}:/app/zim-files

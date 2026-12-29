@@ -69,10 +69,12 @@ async function SettingsPage({
                     id="kiwixServeUrl"
                     name="kiwixServeUrl"
                     value={settings.kiwixServeUrl}
+                    placeholder="Automatic"
                   />
                   <div class="form-text">
-                    URL of your kiwix-serve instance (e.g.,
-                    http://localhost:8080)
+                    Leave empty to use the address you open this app with. Only
+                    needed if kiwix-serve has its own address (e.g.,
+                    https://kiwix.example.com).
                   </div>
                 </div>
 
@@ -222,7 +224,10 @@ async function validate(settings: AppSettings): Promise<string | null> {
     return `The download folder is not writable: ${(err as Error).message}`;
   }
 
-  if (!/^https?:\/\//.test(kiwixServeUrl) || !URL.canParse(kiwixServeUrl)) {
+  if (
+    kiwixServeUrl &&
+    (!/^https?:\/\//.test(kiwixServeUrl) || !URL.canParse(kiwixServeUrl))
+  ) {
     return "The Kiwix-Serve URL has to start with http:// or https://.";
   }
 

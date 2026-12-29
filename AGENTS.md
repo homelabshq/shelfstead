@@ -40,6 +40,7 @@ src/
     ├── disk.ts            # Disk space utilities
     ├── library.ts         # Local file scanner, update detection
     ├── kiwix-library.ts   # Writes the library file kiwix-serve monitors
+    ├── kiwix-url.ts       # Address of kiwix-serve for links
     ├── scheduler.ts       # Scheduled catalog sync
     ├── settings.ts        # Settings persistence
     └── zim-name.ts        # Splits ZIM file names into series and release
