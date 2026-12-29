@@ -81,6 +81,7 @@ const server = createServer((req, res) => {
   let sent = 0;
   const timer = setInterval(() => {
     res.write(CONTENT.subarray(sent, (sent += 1000)));
+    if (sent >= CONTENT.length) res.end();
   }, 20);
   res.on("close", () => clearInterval(timer));
 });
@@ -104,7 +105,7 @@ before(async () => {
   await mkdir(zimFolder, { recursive: true });
   syncCatalogFromXml(
     catalogXml(
-      ["fast", "slow1", "slow2", "slow3", "gone", "wrongsize", "legacy", "damaged", "hopeless", "huge", "auto"].map(
+      ["fast", "slow1", "slow2", "slow3", "third", "gone", "wrongsize", "legacy", "damaged", "hopeless", "huge", "auto"].map(
         (id) => ({
           id,
           file: `${id}_2026-01.zim`,
@@ -148,12 +149,12 @@ test("pause keeps the partial file and resume continues it", async () => {
 test("runs two downloads at a time; cancel frees a slot and removes the partial", async () => {
   await startDownload("slow2");
   await startDownload("slow3");
-  await startDownload("fast");
+  await startDownload("third");
   await until(() => partSize("slow2") > 0 && partSize("slow3") > 0, "both running");
-  assert.equal(status("fast"), "queued");
+  assert.equal(status("third"), "queued");
 
   await cancelDownload(getDownloadByBookId("slow2")!.id);
-  await until(() => status("fast") === "completed", "queued download");
+  await until(() => status("third") === "completed", "queued download");
   assert.equal(existsSync(`${file("slow2")}.part`), false);
   assert.equal(getDownloadByBookId("slow2")?.error, "Cancelled by user");
 
