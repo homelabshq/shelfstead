@@ -40,5 +40,6 @@ export function formatBytes(bytes: number): string {
     sizes.length - 1
   );
 
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+  const value = bytes / Math.pow(k, i);
+  return `${parseFloat(value.toFixed(value < 100 ? 1 : 0))} ${sizes[i]}`;
 }

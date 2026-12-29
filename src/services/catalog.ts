@@ -10,6 +10,16 @@ import { eq, getTableColumns, isNotNull, sql } from "drizzle-orm";
 import { readFile } from "fs/promises";
 import { Worker } from "worker_threads";
 import { parseCatalog, splitList } from "./catalog-parser.js";
+import {
+  correctQuery,
+  createIndex,
+  createVocabulary,
+  parseQuery,
+  score,
+  type Query,
+  type SearchIndex,
+} from "./search.js";
+import { getTopic, OTHER_TOPIC, topicKeywords } from "./topics.js";
 
 const LAST_SYNC_KEY = "lastCatalogSync";
 
@@ -133,28 +143,19 @@ export function getBookIcon(id: string): Buffer | null {
 
 interface IndexedBook {
   book: Book;
-  text: string;
   languages: string[];
-  tags: string[];
+  topic: string;
+  index: SearchIndex;
 }
 
 interface CatalogCache {
   entries: IndexedBook[];
   languages: string[];
-  categories: string[];
+  vocabulary: Map<string, number>;
   lastSync: Date | null;
 }
 
 let cache: CatalogCache | null = null;
-
-/** Lowercase and strip accents so "ecole" finds "École" */
-function normalize(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
-function sortedUnique(values: Iterable<string>): string[] {
-  return [...new Set(values)].sort();
-}
 
 /** The current catalog, kept in memory so browsing never scans the database */
 function getCatalog(): CatalogCache {
@@ -173,23 +174,27 @@ function getCatalog(): CatalogCache {
     // Not recorded by older versions, which updated every entry instead
     books.reduce((last, book) => Math.max(last, Number(book.syncedAt)), 0);
 
-  const collator = new Intl.Collator("en", { numeric: true });
-  const entries = books
-    .sort(
-      (a, b) =>
-        collator.compare(a.title, b.title) || (a.url ?? "").localeCompare(b.url ?? "")
-    )
-    .map((book) => ({
+  const entries = books.map((book) => {
+    const tags = splitList(book.tags, ";");
+    const topic = getTopic(book.name, book.category, tags);
+    return {
       book,
-      text: normalize(`${book.title}\n${book.description ?? ""}\n${book.name}`),
       languages: splitList(book.language, ","),
-      tags: splitList(book.tags, ";"),
-    }));
+      topic,
+      index: createIndex({
+        title: book.title,
+        name: book.name,
+        keywords: [...tags, book.creator ?? "", topicKeywords(topic)].join(" "),
+        description: book.description ?? "",
+        articleCount: book.articleCount ?? 0,
+      }),
+    };
+  });
 
   cache = {
     entries,
-    languages: sortedUnique(entries.flatMap((entry) => entry.languages)),
-    categories: sortedUnique(entries.flatMap((entry) => entry.book.category ?? [])),
+    languages: [...new Set(entries.flatMap((entry) => entry.languages))].sort(),
+    vocabulary: createVocabulary(entries.map((entry) => entry.index)),
     lastSync: lastSync ? new Date(lastSync) : null,
   };
   return cache;
@@ -208,63 +213,142 @@ export function getUniqueLanguages(): string[] {
   return getCatalog().languages;
 }
 
-export function getUniqueCategories(): string[] {
-  return getCatalog().categories;
+export interface BookGroup {
+  title: string;
+  topic: string;
+  variants: Book[]; // Largest first
 }
+
+export const SORT_ORDERS = ["relevance", "articles", "newest", "smallest", "title"] as const;
+export type SortOrder = (typeof SORT_ORDERS)[number];
 
 export interface SearchFilters {
   query?: string;
   language?: string;
-  category?: string;
-  tags?: string[]; // Books matching any of these tags
+  topic?: string;
+  sort?: SortOrder;
 }
 
-/** Every search word has to appear somewhere in the title, description or name */
-export function searchBooks(filters: SearchFilters): Book[] {
-  const { language, category, tags = [] } = filters;
-  const words = splitList(normalize(filters.query ?? ""), " ");
-
-  return getCatalog()
-    .entries.filter(
-      (entry) =>
-        (!language || entry.languages.includes(language)) &&
-        (!category || entry.book.category === category) &&
-        (tags.length === 0 || tags.some((tag) => entry.tags.includes(tag))) &&
-        words.every((word) => entry.text.includes(word))
-    )
-    .map((entry) => entry.book);
+export interface SearchResult {
+  groups: BookGroup[];
+  /** Number of results per topic, ignoring the topic filter. Most first. */
+  topics: { id: string; count: number }[];
+  /** What was searched for instead, if the query had no results but typos */
+  correctedQuery: string | null;
+  /** No book has all the words, so these have only some of them */
+  isPartial: boolean;
+  /** Results in all languages, if there are none in the selected one */
+  otherLanguages: number;
 }
 
-export function getAvailableTags(
-  filters: Pick<SearchFilters, "language" | "category">
-): string[] {
-  const { language, category } = filters;
-  return sortedUnique(
-    getCatalog().entries.flatMap((entry) =>
-      (!language || entry.languages.includes(language)) &&
-      (!category || entry.book.category === category)
-        ? entry.tags
-        : []
-    )
-  );
+interface Match extends IndexedBook {
+  score: number;
 }
 
-export interface BookGroup {
-  title: string;
-  variants: Book[]; // Largest first
-}
-
-/** Combine variants of the same book (maxi, nopic, mini), keeping the order */
-export function groupVariants(books: Book[]): BookGroup[] {
-  const groups = new Map<string, BookGroup>();
-  for (const book of books) {
-    const key = `${book.name}\n${book.language}`;
+/** Combine variants of the same book (maxi, nopic, mini) */
+function groupMatches(matches: Match[]): (BookGroup & { score: number })[] {
+  const groups = new Map<string, BookGroup & { score: number }>();
+  for (const { book, topic, score } of matches) {
+    const key = groupKey(book);
     const group = groups.get(key);
-    if (group) group.variants.push(book);
-    else groups.set(key, { title: book.title, variants: [book] });
+    if (group) {
+      group.variants.push(book);
+      group.score = Math.max(group.score, score);
+    } else {
+      groups.set(key, { title: book.title, topic, variants: [book], score });
+    }
   }
   for (const { variants } of groups.values()) {
     variants.sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
   }
   return [...groups.values()];
+}
+
+const groupKey = (book: Book) => `${book.name}\n${book.language}`;
+
+/** The given book and its other variants */
+export function getVariants(book: Book): Book[] {
+  const key = groupKey(book);
+  const matches = getCatalog().entries.filter(
+    (entry) => groupKey(entry.book) === key
+  );
+  const group = groupMatches(matches.map((entry) => ({ ...entry, score: 0 })))[0];
+  // A book Kiwix has replaced is no longer part of the current catalog
+  return group?.variants.some(({ id }) => id === book.id) ? group.variants : [book];
+}
+
+function findMatches(query: Query, matchAny: boolean): Match[] {
+  return getCatalog()
+    .entries.map((entry) => ({
+      ...entry,
+      score:
+        query.words.length > 0
+          ? score(entry.index, query, matchAny)
+          : entry.index.popularity,
+    }))
+    .filter((match) => match.score > 0 || query.words.length === 0);
+}
+
+const collator = new Intl.Collator("en", { numeric: true });
+
+const COMPARE: Record<SortOrder, (a: BookGroup & { score: number }, b: BookGroup & { score: number }) => number> = {
+  relevance: (a, b) => b.score - a.score,
+  articles: (a, b) =>
+    (b.variants[0].articleCount ?? 0) - (a.variants[0].articleCount ?? 0),
+  newest: (a, b) =>
+    (b.variants[0].date ?? "").localeCompare(a.variants[0].date ?? ""),
+  smallest: (a, b) =>
+    (a.variants.at(-1)!.size ?? 0) - (b.variants.at(-1)!.size ?? 0),
+  title: () => 0,
+};
+
+export function searchBooks(filters: SearchFilters): SearchResult {
+  const { language, topic, sort = "relevance" } = filters;
+  const query = parseQuery(filters.query ?? "");
+
+  let correctedQuery: string | null = null;
+  let isPartial = false;
+  let matches = findMatches(query, false);
+  if (matches.length === 0) {
+    correctedQuery = correctQuery(query, getCatalog().vocabulary);
+    if (correctedQuery) matches = findMatches(parseQuery(correctedQuery), false);
+  }
+  if (matches.length === 0 && query.words.length > 1) {
+    isPartial = true;
+    matches = findMatches(parseQuery(correctedQuery ?? query.text), true);
+  }
+
+  const inLanguage = matches
+    .filter((match) => !language || match.languages.includes(language))
+    .map((match) =>
+      // Books mainly in another language shouldn't come before native ones
+      language && match.languages[0] !== language
+        ? { ...match, score: match.score - 2 }
+        : match
+    );
+
+  const all = groupMatches(inLanguage);
+  const counts = new Map<string, number>();
+  for (const group of all) {
+    counts.set(group.topic, (counts.get(group.topic) ?? 0) + 1);
+  }
+
+  return {
+    groups: all
+      .filter((group) => !topic || group.topic === topic)
+      .sort(
+        (a, b) => COMPARE[sort](a, b) || collator.compare(a.title, b.title)
+      ),
+    topics: [...counts]
+      .map(([id, count]) => ({ id, count }))
+      .sort(
+        (a, b) =>
+          Number(a.id === OTHER_TOPIC) - Number(b.id === OTHER_TOPIC) ||
+          b.count - a.count
+      ),
+    correctedQuery,
+    isPartial,
+    otherLanguages:
+      language && inLanguage.length === 0 ? groupMatches(matches).length : 0,
+  };
 }

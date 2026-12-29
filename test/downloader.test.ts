@@ -232,7 +232,7 @@ test("updates automatically, replaces the old version and notifies", async () =>
   assert.deepEqual(await readFile(file("auto")), CONTENT);
   assert.ok(existsSync(unrelated));
   await until(() => messages.length > 0, "notification");
-  assert.deepEqual(messages, ["Download finished: auto (292.97 KB)"]);
+  assert.deepEqual(messages, ["Download finished: auto (293 KB)"]);
 
   // The user's decision to cancel or pause is respected
   await rm(file("auto"));

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
-import { getBookIcon, getCatalogStats, groupVariants, searchBooks, syncCatalogFromXml, getAvailableTags } from "../src/services/catalog.js";
+import { getBookById, getBookIcon, getCatalogStats, getVariants, searchBooks, syncCatalogFromXml } from "../src/services/catalog.js";
 import { deleteLocalZim, getLibraryStatusMap, getLocalLibrary, scanLibrary } from "../src/services/library.js";
-import { languageName } from "../src/services/languages.js";
+import { languageName, preferredLanguage } from "../src/services/languages.js";
 import { parseZimName, variantLabel } from "../src/services/zim-name.js";
 
 /** A file with just enough of a ZIM header to be recognized */
@@ -16,7 +16,7 @@ function fakeZim(): Buffer {
 }
 
 const ids = (filters: Parameters<typeof searchBooks>[0]) =>
-  searchBooks(filters).map((book) => book.id);
+  searchBooks(filters).groups.flatMap((g) => g.variants.map((book) => book.id));
 
 beforeEach(async () => {
   await rm(zimFolder, { recursive: true, force: true });
@@ -39,21 +39,61 @@ test("parses series and release from names and URLs", () => {
   });
 });
 
-test("search matches whole languages and tags, all words, and ignores accents", () => {
+test("search needs all words, whole languages, and ignores accents", () => {
   syncCatalogFromXml(
     catalogXml([
-      { id: "a", file: "a_2026-01.zim", title: "École de cuisine", language: "fra,eng", tags: "food;_category:other" },
-      { id: "b", file: "b_2026-01.zim", title: "100% cooking", language: "eng", tags: "seafood" },
+      { id: "a", file: "a_2026-01.zim", name: "a", title: "École de cuisine", language: "fra,eng", tags: "food;_category:ted" },
+      { id: "b", file: "b_2026-01.zim", name: "b", title: "Illustrated cooking", language: "eng", tags: "seafood" },
     ])
   );
   assert.deepEqual(ids({ query: "cuisine ecole" }), ["a"]);
-  assert.deepEqual(ids({ query: "%" }), ["b"]);
-  assert.deepEqual(ids({ language: "eng" }), ["b", "a"]);
+  assert.deepEqual(ids({ query: "food" }), ["a"]);
+  assert.deepEqual(ids({ query: "ted" }), ["a"], "not inside illustrated");
+  assert.deepEqual(ids({ query: "%" }).length, 2, "nothing to search for");
+  assert.deepEqual(ids({ language: "eng" }), ["b", "a"], "mainly English first");
   assert.deepEqual(ids({ language: "en" }), []);
-  assert.deepEqual(ids({ tags: ["food"] }), ["a"]);
-  assert.deepEqual(ids({ category: "other" }), ["a"]);
-  assert.deepEqual(getAvailableTags({ language: "fra" }), ["food"]);
+  assert.deepEqual(ids({ topic: "ted" }), ["a"]);
+  assert.equal(searchBooks({ query: "cooking", language: "fra" }).otherLanguages, 1);
   assert.equal(getBookIcon("a")?.toString(), "icon");
+});
+
+test("the best match comes first", () => {
+  const book = (id: string, title: string, articles: number, description = "") => ({
+    id, file: `${id}_2026-01.zim`, name: id, title, articles, description,
+  });
+  syncCatalogFromXml(
+    catalogXml([
+      book("best", "Best of Wikipedia", 1_000_000),
+      book("wikipedia", "Wikipedia", 20_000_000),
+      book("osm", "OpenStreetMap Wiki", 500_000),
+      book("stack", "Stack Overflow", 30_000_000, "Not about wikipedia"),
+      book("so_ru", "Stack Overflow in Russian", 600_000),
+      { ...book("ifixit", "iFixit", 50_000), tags: "_category:iFixit" },
+    ])
+  );
+  assert.equal(ids({ query: "wikipedia" })[0], "wikipedia");
+  assert.equal(ids({ query: "wikipedia" }).at(-1), "stack");
+  assert.equal(ids({ query: "wiki" })[0], "wikipedia");
+  assert.deepEqual(ids({ query: "stackoverflow" }), ["stack", "so_ru"]);
+  assert.deepEqual(ids({ query: "how to repair a phone" }), ["ifixit"]);
+  assert.equal(ids({ query: "wikipedia", sort: "title" })[0], "best");
+
+  const typo = searchBooks({ query: "wikipdia" });
+  assert.equal(typo.correctedQuery, "wikipedia");
+  assert.equal(typo.groups[0].title, "Wikipedia");
+
+  const partial = searchBooks({ query: "wikipedia zzzzzz" });
+  assert.equal(partial.isPartial, true);
+  assert.equal(partial.groups[0].title, "Wikipedia");
+  assert.equal(searchBooks({ query: "zzzzzz" }).groups.length, 0);
+});
+
+test("the language of the browser is found in the catalog", () => {
+  const available = ["deu", "eng", "fra"];
+  assert.equal(preferredLanguage("de-AT,de;q=0.9,en;q=0.8", available), "deu");
+  assert.equal(preferredLanguage("ja,en;q=0.5", available), "eng");
+  assert.equal(preferredLanguage("*", available), "");
+  assert.equal(preferredLanguage(undefined, available), "");
 });
 
 test("a new release has a new id and is offered as an update", async () => {
@@ -77,7 +117,7 @@ test("a new release has a new id and is offered as an update", async () => {
       { id: "mini-1", file: "wiki_mini_2026-05.zim" },
     ])
   );
-  assert.deepEqual(ids({}), ["maxi-2", "mini-1"], "old release is hidden");
+  assert.deepEqual(ids({}).sort(), ["maxi-2", "mini-1"], "old release is hidden");
   await scanLibrary();
   assert.equal(getLibraryStatusMap().get("maxi-2")?.hasUpdate, true);
   assert.equal(getLibraryStatusMap().get("mini-1")?.hasUpdate, false);
@@ -140,9 +180,10 @@ test("variants of a book are grouped, largest first", () => {
     ])
   );
   assert.deepEqual(
-    groupVariants(searchBooks({})).map((g) => g.variants.map((b) => b.id)).sort(),
+    searchBooks({}).groups.map((g) => g.variants.map((b) => b.id)).sort(),
     [["french"], ["maxi", "mini"]]
   );
+  assert.deepEqual(getVariants(getBookById("mini")!).map((b) => b.id), ["maxi", "mini"]);
   assert.equal(variantLabel("w_nopic_2026-01.zim"), "Without pictures");
   assert.equal(variantLabel("w_all_2026-01.zim"), null);
   assert.equal(languageName("fra"), "French");
@@ -152,6 +193,6 @@ test("variants of a book are grouped, largest first", () => {
 test("syncing again picks up changed entries and records the time", () => {
   syncCatalogFromXml(catalogXml([{ id: "a", file: "a_2026-01.zim", title: "Old" }]));
   syncCatalogFromXml(catalogXml([{ id: "a", file: "a_2026-01.zim", title: "New" }]));
-  assert.equal(searchBooks({})[0].title, "New");
+  assert.equal(searchBooks({}).groups[0].title, "New");
   assert.ok(Date.now() - getCatalogStats().lastSync!.getTime() < 5000);
 });

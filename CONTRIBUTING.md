@@ -6,7 +6,7 @@
 - **Language**: TypeScript
 - **Web Framework**: [Hono](https://hono.dev/) with JSX
 - **Frontend**: [HTMX](https://htmx.org/) for interactivity
-- **Styling**: [Bootstrap 5](https://getbootstrap.com/) (Bootswatch Darkly theme)
+- **Styling**: Plain CSS in `public/styles/app.css`, no build step
 - **Database**: SQLite with [Drizzle ORM](https://orm.drizzle.team/)
 - **Download Tool**: [aria2](https://aria2.github.io/)
 

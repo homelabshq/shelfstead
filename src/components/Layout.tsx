@@ -1,101 +1,115 @@
-import type { FC, PropsWithChildren } from "hono/jsx";
-import { css, Style } from "hono/css";
+import { createHash } from "crypto";
+import { readFileSync } from "fs";
 import { raw } from "hono/html";
+import type { FC, PropsWithChildren } from "hono/jsx";
+import { countActiveDownloads } from "../services/downloader.js";
 
-// htmx ignores error responses, which would leave a failed click looking like
-// nothing happened. Background polling (GET) stays quiet.
-const SHOW_ERRORS = `
-  document.body.addEventListener("htmx:responseError", (event) => {
-    if (event.detail.requestConfig.verb === "get") return;
-    alert(event.detail.xhr.responseText || "Something went wrong");
-  });
-`;
+type Page = "browse" | "downloads" | "library" | "settings";
 
 type LayoutProps = PropsWithChildren<{
-  title?: string;
-  activeNav?: "browse" | "downloads" | "library" | "settings";
+  title: string;
+  activeNav: Page;
 }>;
 
-export const Layout: FC<LayoutProps> = ({
-  children,
-  title = "ZIM Library Manager",
-  activeNav,
-}) => {
+/** URL that changes with the file, so browsers never use an outdated copy */
+function asset(path: string): string {
+  const hash = createHash("sha256").update(readFileSync(`./public${path}`));
+  return `${path}?v=${hash.digest("hex").slice(0, 10)}`;
+}
+
+const STYLES = asset("/styles/app.css");
+const HTMX = asset("/scripts/htmx.min.js");
+const SCRIPT = asset("/scripts/app.js");
+
+const PAGES: { id: Page; label: string }[] = [
+  { id: "browse", label: "Find" },
+  { id: "library", label: "My library" },
+  { id: "downloads", label: "Downloads" },
+  { id: "settings", label: "Settings" },
+];
+
+/** Number of unfinished downloads in the navigation */
+export function DownloadCount({ outOfBand }: { outOfBand?: boolean }) {
+  const count = countActiveDownloads();
   return (
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>{title}</title>
-        <link rel="stylesheet" href="/styles/bootstrap.min.css" />
-        <script src="/scripts/htmx.min.js"></script>
-        <Style>{css`
-          .htmx-indicator {
-            opacity: 0;
-            transition: opacity 200ms ease-in;
-          }
-          .htmx-request .htmx-indicator,
-          .htmx-request.htmx-indicator {
-            opacity: 1;
-          }
-        `}</Style>
-      </head>
-      <body>
-        <nav class="navbar navbar-expand-lg navbar-dark bg-primary">
-          <div class="container">
-            <a class="navbar-brand" href="/">
-              ZIM Library
-            </a>
-            <button
-              class="navbar-toggler"
-              type="button"
-              data-bs-toggle="collapse"
-              data-bs-target="#navbarNav"
-            >
-              <span class="navbar-toggler-icon"></span>
-            </button>
-            <div class="collapse navbar-collapse" id="navbarNav">
-              <ul class="navbar-nav">
-                <li class="nav-item">
+    <span
+      id="download-count"
+      class="count"
+      title="Unfinished downloads"
+      hidden={count === 0}
+      hx-swap-oob={outOfBand ? "true" : undefined}
+    >
+      {count}
+    </span>
+  );
+}
+
+export const Layout: FC<LayoutProps> = ({ children, title, activeNav }) => {
+  return (
+    <>
+      {raw("<!DOCTYPE html>")}
+      <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <title>{`${title} - ZIM Library`}</title>
+          <link rel="stylesheet" href={STYLES} />
+          <script defer src={HTMX}></script>
+          <script defer src={SCRIPT}></script>
+        </head>
+        <body>
+          <header class="topbar">
+            <div class="container">
+              <a class="brand" href="/browse">
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="3" width="5" height="18" rx="1.2" />
+                  <rect x="9.5" y="6" width="4" height="15" rx="1.2" />
+                  <rect
+                    x="15.5"
+                    y="4"
+                    width="4.5"
+                    height="17"
+                    rx="1.2"
+                    transform="rotate(-9 17.7 12.5)"
+                  />
+                </svg>
+                ZIM Library
+              </a>
+              <nav aria-label="Main">
+                {PAGES.map(({ id, label }) => (
                   <a
-                    class={`nav-link ${activeNav === "browse" ? "active" : ""}`}
-                    href="/browse"
+                    href={`/${id}`}
+                    aria-current={id === activeNav ? "page" : undefined}
                   >
-                    Browse
+                    {label}
+                    {id === "downloads" && <DownloadCount />}
                   </a>
-                </li>
-                <li class="nav-item">
-                  <a
-                    class={`nav-link ${activeNav === "downloads" ? "active" : ""}`}
-                    href="/downloads"
-                  >
-                    Downloads
-                  </a>
-                </li>
-                <li class="nav-item">
-                  <a
-                    class={`nav-link ${activeNav === "library" ? "active" : ""}`}
-                    href="/library"
-                  >
-                    Library
-                  </a>
-                </li>
-                <li class="nav-item">
-                  <a
-                    class={`nav-link ${activeNav === "settings" ? "active" : ""}`}
-                    href="/settings"
-                  >
-                    Settings
-                  </a>
-                </li>
-              </ul>
+                ))}
+              </nav>
             </div>
-          </div>
-        </nav>
-        <main class="container mt-4">{children}</main>
-        <script src="/scripts/bootstrap.bundle.min.js"></script>
-        <script>{raw(SHOW_ERRORS)}</script>
-      </body>
-    </html>
+          </header>
+          <main class="container">{children}</main>
+
+          <dialog id="confirm">
+            <form method="dialog">
+              <p></p>
+              <div class="buttons">
+                <button class="button">Go back</button>
+                <button class="button primary" value="ok">
+                  OK
+                </button>
+              </div>
+            </form>
+          </dialog>
+          <div id="toast" class="toast" role="alert" hidden></div>
+        </body>
+      </html>
+    </>
   );
 };

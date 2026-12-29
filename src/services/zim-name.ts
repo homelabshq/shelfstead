@@ -25,7 +25,7 @@ export function parseZimName(fileNameOrUrl: string): ZimRelease {
 }
 
 const VARIANT_LABELS: Record<string, string> = {
-  maxi: "Complete, with pictures",
+  maxi: "With pictures",
   full: "Complete",
   nopic: "Without pictures",
   mini: "Introductions only",

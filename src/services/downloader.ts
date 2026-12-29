@@ -5,7 +5,7 @@ import {
   type Download,
   type NewDownload,
 } from "../db/index.js";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { existsSync, renameSync, statSync } from "fs";
 import { mkdir, rename, rm, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
@@ -498,6 +498,16 @@ export function getDownloads(): DownloadView[] {
     .orderBy(desc(downloads.startedAt), desc(downloads.id))
     .all()
     .map(({ download, title }) => toView(download, title));
+}
+
+/** Downloads that are running, waiting or paused */
+export function countActiveDownloads(): number {
+  const row = db
+    .select({ count: count() })
+    .from(downloads)
+    .where(inArray(downloads.status, ["queued", "downloading", "paused"]))
+    .get();
+  return row?.count ?? 0;
 }
 
 export function getDownloadByBookId(bookId: string): DownloadView | null {

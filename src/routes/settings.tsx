@@ -3,6 +3,7 @@ import cron from "node-cron";
 import { access, constants, mkdir } from "fs/promises";
 import { isAbsolute } from "path";
 import { Layout } from "../components/Layout.js";
+import { formatDateTime } from "../components/format.js";
 import {
   getAllSettings,
   saveSettings,
@@ -19,273 +20,237 @@ import { getDiskSpace, formatBytes } from "../services/disk.js";
 
 const app = new Hono();
 
+const SCHEDULES: Record<string, string> = {
+  "0 0 * * *": "Every night",
+  "0 0 * * 0": "Every week, on Sunday night",
+  "0 0 1 * *": "Every month, on the first",
+};
+
+function CatalogStatus() {
+  const { totalBooks, lastSync } = getCatalogStats();
+  return (
+    <p id="catalog-status">
+      {totalBooks.toLocaleString("en")} files available.{" "}
+      {lastSync ? `Last synced ${formatDateTime(lastSync)}.` : "Never synced."}
+    </p>
+  );
+}
+
 async function SettingsPage({
   settings,
   error,
+  saved,
 }: {
   settings: AppSettings;
   error?: string;
+  saved?: boolean;
 }) {
-  const catalogStats = getCatalogStats();
-  const diskInfo = await getDiskSpace(getAllSettings().downloadFolder).catch(
+  const disk = await getDiskSpace(getAllSettings().downloadFolder).catch(
     () => null
   );
+  const isPreset = settings.catalogSyncInterval in SCHEDULES;
 
   return (
-    <Layout title="Settings - ZIM Library" activeNav="settings">
-      <h1>Settings</h1>
-      <p class="text-muted mb-4">Configure your ZIM Library Manager.</p>
-
-      {error && <div class="alert alert-danger">{error}</div>}
-
-      <div class="row">
-        <div class="col-md-8">
-          <div class="card mb-4">
-            <div class="card-header">
-              <h5 class="mb-0">General Settings</h5>
-            </div>
-            <div class="card-body">
-              <form method="post" action="/settings">
-                <div class="mb-3">
-                  <label for="downloadFolder" class="form-label">
-                    Download Folder
-                  </label>
-                  <input
-                    type="text"
-                    class="form-control"
-                    id="downloadFolder"
-                    name="downloadFolder"
-                    value={settings.downloadFolder}
-                  />
-                  <div class="form-text">
-                    Where ZIM files will be downloaded to.
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="kiwixServeUrl" class="form-label">
-                    Kiwix-Serve URL
-                  </label>
-                  <input
-                    type="text"
-                    class="form-control"
-                    id="kiwixServeUrl"
-                    name="kiwixServeUrl"
-                    value={settings.kiwixServeUrl}
-                    placeholder="Automatic"
-                  />
-                  <div class="form-text">
-                    Leave empty to use the address you open this app with. Only
-                    needed if kiwix-serve has its own address (e.g.,
-                    https://kiwix.example.com).
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="maxConcurrentDownloads" class="form-label">
-                    Simultaneous Downloads
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    class="form-control"
-                    id="maxConcurrentDownloads"
-                    name="maxConcurrentDownloads"
-                    value={settings.maxConcurrentDownloads}
-                  />
-                  <div class="form-text">
-                    Further downloads wait in the queue.
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="speedLimit" class="form-label">
-                    Speed Limit (MB/s)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    class="form-control"
-                    id="speedLimit"
-                    name="speedLimit"
-                    value={settings.speedLimit}
-                  />
-                  <div class="form-text">
-                    For all downloads together. 0 means no limit.
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="downloadFrom" class="form-label">
-                    Download Hours
-                  </label>
-                  <div class="d-flex align-items-center gap-2">
-                    <input
-                      type="time"
-                      class="form-control w-auto"
-                      id="downloadFrom"
-                      name="downloadFrom"
-                      value={settings.downloadFrom}
-                    />
-                    <span>to</span>
-                    <input
-                      type="time"
-                      class="form-control w-auto"
-                      name="downloadTo"
-                      aria-label="Download hours end"
-                      value={settings.downloadTo}
-                    />
-                  </div>
-                  <div class="form-text">
-                    Outside these hours, downloads wait and continue later.
-                    Leave both empty to download at any time. The server's time
-                    is now {new Date().toTimeString().slice(0, 5)}.
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="notifyUrl" class="form-label">
-                    Notifications
-                  </label>
-                  <input
-                    type="text"
-                    class="form-control"
-                    id="notifyUrl"
-                    name="notifyUrl"
-                    value={settings.notifyUrl}
-                    placeholder="Off"
-                  />
-                  <div class="form-text">
-                    Address of an <a href="https://ntfy.sh">ntfy</a> topic
-                    (e.g., https://ntfy.sh/my-secret-topic) to be told when a
-                    download finishes or fails.
-                    {settings.notifyUrl && !error && (
-                      <>
-                        {" "}
-                        <a
-                          href="#"
-                          hx-post="/settings/test-notification"
-                          hx-target="#notification-result"
-                        >
-                          Send a test
-                        </a>{" "}
-                        <span id="notification-result"></span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div class="mb-3">
-                  <label for="catalogSyncInterval" class="form-label">
-                    Catalog Sync Schedule
-                  </label>
-                  <input
-                    type="text"
-                    class="form-control"
-                    id="catalogSyncInterval"
-                    name="catalogSyncInterval"
-                    value={settings.catalogSyncInterval}
-                  />
-                  <div class="form-text">
-                    Cron expression in the server's time zone (e.g., 0 0 * * *
-                    for every day at midnight). Also checks your library for
-                    updates and starts automatic ones.
-                  </div>
-                </div>
-
-                <button type="submit" class="btn btn-primary">
-                  Save Settings
-                </button>
-              </form>
-            </div>
-          </div>
-
-          <div class="card mb-4">
-            <div class="card-header">
-              <h5 class="mb-0">Catalog Sync</h5>
-            </div>
-            <div class="card-body">
-              <p>
-                <strong>Total books in catalog:</strong>{" "}
-                {catalogStats.totalBooks.toLocaleString()}
-              </p>
-              <p>
-                <strong>Last synced:</strong>{" "}
-                {catalogStats.lastSync
-                  ? catalogStats.lastSync.toLocaleString()
-                  : "Never"}
-              </p>
-
-              <form method="post" action="/settings/sync">
-                <button
-                  type="submit"
-                  class="btn btn-secondary"
-                  hx-post="/settings/sync"
-                  hx-swap="innerHTML"
-                  hx-target="#sync-result"
-                  hx-indicator="#sync-spinner"
-                  hx-disabled-elt="this"
-                >
-                  <span
-                    id="sync-spinner"
-                    class="spinner-border spinner-border-sm htmx-indicator me-2"
-                  ></span>
-                  Sync Catalog Now
-                </button>
-              </form>
-
-              <div id="sync-result" class="mt-3"></div>
-
-              <div class="alert alert-info mt-3 mb-0">
-                <small>
-                  The catalog is ~20 MB and contains thousands of ZIM files
-                  available from Kiwix.
-                </small>
+    <Layout title="Settings" activeNav="settings">
+      <div class="settings">
+        <div class="page-head">
+          <h1>Settings</h1>
+          {disk && (
+            <div class="disk">
+              <div class="status-line">
+                <span>{formatBytes(disk.available)} free</span>
+                <span class="muted">of {formatBytes(disk.total)}</span>
               </div>
+              <progress
+                max="100"
+                value={disk.percentUsed}
+                aria-label="Disk space used"
+              ></progress>
             </div>
-          </div>
+          )}
         </div>
 
-        <div class="col-md-4">
-          <div class="card">
-            <div class="card-header">
-              <h5 class="mb-0">Disk Space</h5>
+        {error && (
+          <p class="notice error" role="alert">
+            {error}
+          </p>
+        )}
+        {saved && (
+          <p class="notice" role="status">
+            Settings saved.
+          </p>
+        )}
+
+        <form method="post" action="/settings">
+          <section class="section">
+            <h2>Downloads</h2>
+
+            <div class="field">
+              <label for="downloadFolder">Folder</label>
+              <input
+                type="text"
+                id="downloadFolder"
+                name="downloadFolder"
+                value={settings.downloadFolder}
+              />
             </div>
-            <div class="card-body">
-              {diskInfo ? (
-                <>
-                  <div class="mb-3">
-                    <div class="d-flex justify-content-between mb-1">
-                      <span>Used</span>
-                      <span>{diskInfo.percentUsed}%</span>
-                    </div>
-                    <div class="progress">
-                      <div
-                        class={`progress-bar ${diskInfo.percentUsed > 90 ? "bg-danger" : diskInfo.percentUsed > 70 ? "bg-warning" : "bg-success"}`}
-                        style={`width: ${diskInfo.percentUsed}%`}
-                      ></div>
-                    </div>
-                  </div>
-                  <p class="mb-1">
-                    <strong>Available:</strong> {formatBytes(diskInfo.available)}
-                  </p>
-                  <p class="mb-1">
-                    <strong>Used:</strong> {formatBytes(diskInfo.used)}
-                  </p>
-                  <p class="mb-0">
-                    <strong>Total:</strong> {formatBytes(diskInfo.total)}
-                  </p>
-                </>
-              ) : (
-                <p class="text-muted mb-0">
-                  Save settings to see disk space info.
-                </p>
+
+            <div class="field">
+              <label for="maxConcurrentDownloads">Downloads at a time</label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                id="maxConcurrentDownloads"
+                name="maxConcurrentDownloads"
+                value={settings.maxConcurrentDownloads}
+              />
+              <span class="hint">Further downloads wait in the queue.</span>
+            </div>
+
+            <div class="field">
+              <label for="speedLimit">Speed limit in MB/s</label>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                id="speedLimit"
+                name="speedLimit"
+                value={settings.speedLimit}
+              />
+              <span class="hint">
+                For all downloads together. 0 means no limit.
+              </span>
+            </div>
+
+            <div class="field">
+              <label for="downloadFrom">Only download between</label>
+              <div class="inline">
+                <input
+                  type="time"
+                  id="downloadFrom"
+                  name="downloadFrom"
+                  value={settings.downloadFrom}
+                />
+                and
+                <input
+                  type="time"
+                  name="downloadTo"
+                  aria-label="End of the download hours"
+                  value={settings.downloadTo}
+                />
+              </div>
+              <span class="hint">
+                Leave both empty to download at any time. The server's time is
+                now {new Date().toTimeString().slice(0, 5)}.
+              </span>
+            </div>
+          </section>
+
+          <section class="section">
+            <h2>Reading</h2>
+            <div class="field">
+              <label for="kiwixServeUrl">Address of Kiwix</label>
+              <input
+                type="text"
+                id="kiwixServeUrl"
+                name="kiwixServeUrl"
+                value={settings.kiwixServeUrl}
+                placeholder="Automatic"
+              />
+              <span class="hint">
+                Leave empty to use the address you open this app with. Only
+                needed if kiwix-serve has its own address, e.g.
+                https://kiwix.example.com.
+              </span>
+            </div>
+          </section>
+
+          <section class="section">
+            <h2>Notifications</h2>
+            <div class="field">
+              <label for="notifyUrl">Address of an ntfy topic</label>
+              <input
+                type="text"
+                id="notifyUrl"
+                name="notifyUrl"
+                value={settings.notifyUrl}
+                placeholder="Off"
+              />
+              <span class="hint">
+                Tells you when a download finishes or fails, e.g. through
+                https://ntfy.sh/my-secret-topic. See{" "}
+                <a href="https://ntfy.sh">ntfy.sh</a>.
+              </span>
+              {settings.notifyUrl && !error && (
+                <div class="inline">
+                  <button
+                    type="button"
+                    class="button"
+                    hx-post="/settings/test-notification"
+                    hx-target="#notification-result"
+                    hx-disabled-elt="this"
+                  >
+                    Send a test
+                  </button>
+                  <span id="notification-result" role="status"></span>
+                </div>
               )}
             </div>
+          </section>
+
+          <section class="section">
+            <h2>Catalog</h2>
+            <CatalogStatus />
+            <div class="field">
+              <label for="schedule">Check for new versions</label>
+              <select id="schedule" name="schedule">
+                {Object.entries(SCHEDULES).map(([value, label]) => (
+                  <option
+                    value={value}
+                    selected={value === settings.catalogSyncInterval}
+                  >
+                    {label}
+                  </option>
+                ))}
+                <option value="custom" selected={!isPreset}>
+                  Custom
+                </option>
+              </select>
+              <span class="hint">Also starts automatic updates.</span>
+            </div>
+            <div class="field custom-schedule">
+              <label for="catalogSyncInterval">Cron expression</label>
+              <input
+                type="text"
+                id="catalogSyncInterval"
+                name="catalogSyncInterval"
+                value={settings.catalogSyncInterval}
+              />
+              <span class="hint">
+                In the server's time zone, e.g. 30 3 * * * for every day at 3:30.
+              </span>
+            </div>
+            <div class="field">
+              <div class="inline">
+                <button
+                  type="button"
+                  class="button"
+                  hx-post="/settings/sync"
+                  hx-target="#sync-result"
+                  hx-disabled-elt="this"
+                >
+                  Check now
+                </button>
+                <span id="sync-result" role="status"></span>
+              </div>
+            </div>
+          </section>
+
+          <div class="save-bar">
+            <button class="button primary">Save settings</button>
           </div>
-        </div>
+        </form>
       </div>
     </Layout>
   );
@@ -343,7 +308,14 @@ async function validate(settings: AppSettings): Promise<string | null> {
   return null;
 }
 
-app.get("/", (c) => c.html(<SettingsPage settings={getAllSettings()} />));
+app.get("/", (c) =>
+  c.html(
+    <SettingsPage
+      settings={getAllSettings()}
+      saved={c.req.query("saved") !== undefined}
+    />
+  )
+);
 
 app.post("/", async (c) => {
   const body = await c.req.parseBody();
@@ -351,6 +323,9 @@ app.post("/", async (c) => {
   for (const key of Object.keys(settings) as (keyof AppSettings)[]) {
     const value = body[key];
     if (typeof value === "string") settings[key] = value.trim();
+  }
+  if (typeof body.schedule === "string" && body.schedule !== "custom") {
+    settings.catalogSyncInterval = body.schedule;
   }
   settings.kiwixServeUrl = settings.kiwixServeUrl.replace(/\/+$/, "");
 
@@ -365,33 +340,36 @@ app.post("/", async (c) => {
   processQueue();
   await scanLibrary();
 
-  return c.redirect("/settings");
+  return c.redirect("/settings?saved");
 });
 
 app.post("/test-notification", async (c) => {
   try {
     await sendNotification("ZIM Library Manager", "Notifications are working.");
-    return c.html(<span class="text-success">Sent.</span>);
+    return c.html(<>Sent.</>);
   } catch (err) {
     return c.html(
-      <span class="text-danger">Failed: {(err as Error).message}</span>
+      <span class="error-text">Not sent: {(err as Error).message}</span>
     );
   }
 });
 
 app.post("/sync", async (c) => {
   try {
-    const count = await refreshCatalog();
+    await refreshCatalog();
     return c.html(
-      <div class="alert alert-success">
-        Successfully synced {count.toLocaleString()} books from Kiwix catalog!
-      </div>
+      <>
+        The catalog is up to date.
+        <div hx-swap-oob="outerHTML:#catalog-status">
+          <CatalogStatus />
+        </div>
+      </>
     );
   } catch (err) {
     return c.html(
-      <div class="alert alert-danger">
-        Failed to sync catalog: {(err as Error).message}
-      </div>
+      <span class="error-text">
+        Could not get the catalog: {(err as Error).message}
+      </span>
     );
   }
 });

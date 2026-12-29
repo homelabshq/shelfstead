@@ -1,28 +1,31 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
-import { Layout } from "../components/Layout.js";
+import { DownloadCount, Layout } from "../components/Layout.js";
+import { formatCount, formatMonth } from "../components/format.js";
 import {
   searchBooks,
   getCatalogStats,
   getUniqueLanguages,
-  getUniqueCategories,
-  getAvailableTags,
   getBookById,
   getBookIcon,
-  groupVariants,
+  getVariants,
+  SORT_ORDERS,
   type Book,
   type BookGroup,
   type SearchFilters,
+  type SearchResult,
+  type SortOrder,
 } from "../services/catalog.js";
 import {
+  CANCELLED,
   startDownload,
-  getDownloadByBookId,
   getDownloads,
   type DownloadView,
 } from "../services/downloader.js";
 import { formatBytes } from "../services/disk.js";
 import { getLibraryStatusMap, type LibraryStatus } from "../services/library.js";
-import { languageName } from "../services/languages.js";
+import { languageName, preferredLanguage } from "../services/languages.js";
+import { topicLabel } from "../services/topics.js";
 import { parseZimName, variantLabel } from "../services/zim-name.js";
 
 const app = new Hono();
@@ -33,11 +36,12 @@ const LANGUAGE_COOKIE = "zim-language";
 type Filters = Required<SearchFilters>;
 
 function readFilters(c: Context): Filters {
+  const sort = c.req.query("sort") as SortOrder;
   return {
     query: c.req.query("q")?.trim() ?? "",
     language: c.req.query("lang") ?? "",
-    category: c.req.query("category") ?? "",
-    tags: c.req.queries("tag")?.filter(Boolean) ?? [],
+    topic: c.req.query("topic") ?? "",
+    sort: SORT_ORDERS.includes(sort) ? sort : "relevance",
   };
 }
 
@@ -46,195 +50,241 @@ function buildUrl(path: string, filters: Filters, offset = 0): string {
   if (filters.query) params.set("q", filters.query);
   // Always present: a missing language means "use the remembered one"
   params.set("lang", filters.language);
-  if (filters.category) params.set("category", filters.category);
-  for (const tag of filters.tags) params.append("tag", tag);
+  if (filters.topic) params.set("topic", filters.topic);
+  if (filters.sort !== "relevance") params.set("sort", filters.sort);
   if (offset > 0) params.set("offset", String(offset));
   return `${path}?${params}`;
 }
 
-interface BookActionsProps {
-  book: Book;
-  libraryStatus?: LibraryStatus;
-  download?: DownloadView | null;
-  error?: string;
+const plural = (count: number, word: string) =>
+  `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
+
+const bookSize = (book: Book) => formatBytes((book.size ?? 0) * 1024);
+
+const versionName = (book: Book) => variantLabel(book.url ?? "") ?? "Standard";
+
+/** "English", or "English and 3 more" */
+function languageSummary(codes: string): string {
+  const [first, ...others] = codes.split(",").map((code) => code.trim());
+  return others.length > 0
+    ? `${languageName(first)} and ${others.length} more`
+    : languageName(first);
 }
 
-/** The footer of a book card: download button, progress or library link */
-function BookActions({ book, libraryStatus, download, error }: BookActionsProps) {
-  const id = `book-actions-${book.id}`;
-  const size = formatBytes((book.size ?? 0) * 1024);
-  const isActive =
-    download?.status === "downloading" || download?.status === "queued";
-
-  if (!error && download && (isActive || download.status === "paused")) {
-    const isPaused = download.status === "paused";
-    return (
-      <div
-        id={id}
-        hx-get={`/browse/download/${book.id}/status`}
-        hx-trigger={isActive ? "every 2s" : undefined}
-        hx-swap="outerHTML"
-      >
-        <div class="d-flex justify-content-between align-items-center mb-1">
-          <small class={isPaused ? "text-warning" : "text-muted"}>
-            {isPaused
-              ? "Paused"
-              : download.status === "queued"
-                ? "Queued..."
-                : "Downloading"}
-          </small>
-          <a href="/downloads" class="small">
-            Manage
-          </a>
-        </div>
-        <div class="progress" style="height: 20px;">
-          <div
-            class={`progress-bar ${isPaused ? "bg-warning" : "progress-bar-striped progress-bar-animated"}`}
-            style={`width: ${download.percentage}%`}
-          >
-            {download.percentage.toFixed(0)}%
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!error && libraryStatus && !libraryStatus.hasUpdate) {
-    return (
-      <div id={id}>
-        <a
-          href={`/library#zim-${libraryStatus.localZimId}`}
-          class="btn btn-sm btn-primary w-100"
-        >
-          Manage in Library
-        </a>
-      </div>
-    );
-  }
-
-  const message =
-    error ?? (download?.status === "failed" ? download.error : undefined);
-  const action = message
-    ? { label: "Retry Download", style: "btn-danger" }
-    : libraryStatus
-      ? { label: "Update Available", style: "btn-warning" }
-      : { label: "Download", style: "btn-success" };
-  const onlineName = parseZimName(book.url ?? book.name).series;
-
-  return (
-    <div id={id}>
-      <div class="d-flex gap-2">
-        <a
-          href={`https://library.kiwix.org/viewer#${encodeURIComponent(onlineName)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="btn btn-sm btn-outline-info flex-grow-1"
-        >
-          View
-        </a>
-        <button
-          class={`btn btn-sm ${action.style} flex-grow-1`}
-          hx-post={`/browse/download/${book.id}`}
-          hx-target={`#${id}`}
-          hx-swap="outerHTML"
-          hx-disabled-elt="this"
-          hx-confirm={`Download ${book.title} (${size})?`}
-        >
-          {action.label}
-        </button>
-      </div>
-      {message && <small class="text-danger">{message}</small>}
-    </div>
-  );
-}
-
-interface BookCardProps {
-  group: BookGroup;
-  libraryStatus: Map<string, LibraryStatus>;
+interface BookStates {
+  library: Map<string, LibraryStatus>;
   downloads: Map<string | null, DownloadView>;
 }
 
-function BookCard({ group, libraryStatus, downloads }: BookCardProps) {
-  const { title, variants } = group;
-  const [book] = variants;
-  const description = book.description || "No description available";
-  const actions = (variant: Book) => (
-    <BookActions
-      book={variant}
-      libraryStatus={libraryStatus.get(variant.id)}
-      download={downloads.get(variant.id)}
-    />
-  );
+const getBookStates = (): BookStates => ({
+  library: getLibraryStatusMap(),
+  downloads: new Map(getDownloads().map((d) => [d.bookId, d])),
+});
 
+function VersionProgress({ download }: { download: DownloadView }) {
+  const { status, percentage } = download;
+  const label =
+    status === "paused"
+      ? "Paused"
+      : status === "queued"
+        ? "Waiting to start"
+        : "Downloading";
   return (
-    <div class="col-md-6 col-lg-4 mb-4">
-      <div class="card h-100">
-        <div class="card-body">
-          <div class="d-flex align-items-start mb-2">
-            {book.hasIcon ? (
-              <img
-                src={`/browse/icon/${book.id}`}
-                alt=""
-                loading="lazy"
-                class="me-2"
-                width="32"
-                height="32"
-              />
-            ) : null}
-            <h5 class="card-title mb-0">{title}</h5>
-          </div>
-          <p class="card-text text-muted small">
-            {description.length > 150
-              ? description.slice(0, 150) + "..."
-              : description}
-          </p>
-          <div class="mb-2 d-flex flex-wrap gap-1">
-            {book.language?.split(",").map((lang) => (
-              <span class="badge bg-primary">{languageName(lang.trim())}</span>
-            ))}
-            {variants.length === 1 && (
-              <>
-                <span class="badge bg-secondary">
-                  {formatBytes((book.size ?? 0) * 1024)}
-                </span>
-                {book.hasPictures && <span class="badge bg-success">pics</span>}
-                {book.hasVideos && <span class="badge bg-success">vids</span>}
-              </>
-            )}
-          </div>
-          <div class="small text-muted">
-            {book.articleCount ? (
-              <span class="me-3">
-                {book.articleCount.toLocaleString()} articles
-              </span>
-            ) : null}
-            {book.date && <span>Updated: {book.date}</span>}
-          </div>
-        </div>
-        <div class="card-footer bg-transparent">
-          {variants.length === 1
-            ? actions(book)
-            : variants.map((variant) => (
-                <div class="mb-2">
-                  <div class="d-flex justify-content-between small mb-1">
-                    <span>
-                      {variantLabel(variant.url ?? "") ??
-                        parseZimName(variant.url ?? variant.name).series}
-                    </span>
-                    <span class="text-muted">
-                      {formatBytes((variant.size ?? 0) * 1024)}
-                    </span>
-                  </div>
-                  {actions(variant)}
-                </div>
-              ))}
-        </div>
+    <div>
+      <div class="status-line">
+        <a href="/downloads">{label}</a>
+        <span>{percentage.toFixed(0)}%</span>
       </div>
+      <progress
+        class={status === "paused" ? "paused" : undefined}
+        max="100"
+        value={percentage}
+        aria-label={label}
+      ></progress>
     </div>
   );
 }
 
-function BookList({
+function DownloadForm({
+  books,
+  label,
+  primary,
+}: {
+  books: Book[];
+  label: string;
+  primary: boolean;
+}) {
+  return (
+    <form
+      hx-post="/browse/download"
+      hx-target="closest .actions"
+      hx-swap="outerHTML"
+      hx-disabled-elt="find button"
+    >
+      {books.length > 1 ? (
+        <select name="book" aria-label="Version">
+          {books.map((book) => (
+            <option value={book.id}>
+              {versionName(book)}, {bookSize(book)}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input type="hidden" name="book" value={books[0].id} />
+      )}
+      <button class={`button ${primary ? "primary" : ""}`}>
+        {books.length > 1 ? label : `${label} (${bookSize(books[0])})`}
+      </button>
+    </form>
+  );
+}
+
+/** What can be done with a book: download, follow the progress, or go to the file */
+function BookActions({
+  variants,
+  states,
+  error,
+}: {
+  variants: Book[];
+  states: BookStates;
+  error?: string;
+}) {
+  const isSingle = variants.length === 1;
+  const running: { book: Book; download: DownloadView }[] = [];
+  const owned: { book: Book; status: LibraryStatus }[] = [];
+  const available: Book[] = [];
+  let message = error;
+
+  for (const book of variants) {
+    const download = states.downloads.get(book.id);
+    const status = states.library.get(book.id);
+    if (download && /^(queued|downloading|paused)$/.test(download.status)) {
+      running.push({ book, download });
+    } else if (status) {
+      owned.push({ book, status });
+    } else {
+      available.push(book);
+    }
+    if (download?.status === "failed" && download.error !== CANCELLED) {
+      message ??= download.error ?? undefined;
+    }
+  }
+
+  const isActive = running.some(({ download }) => download.status !== "paused");
+  const hasOne = running.length > 0 || owned.length > 0;
+
+  return (
+    <div
+      class="actions"
+      hx-get={isActive ? `/browse/actions/${variants[0].id}` : undefined}
+      hx-trigger={isActive ? "every 2s" : undefined}
+      hx-swap={isActive ? "outerHTML" : undefined}
+    >
+      {running.map(({ book, download }) => (
+        <div>
+          {!isSingle && <div class="small muted">{versionName(book)}</div>}
+          <VersionProgress download={download} />
+        </div>
+      ))}
+      {owned.map(({ book, status }) => (
+        <div>
+          <div class="small">
+            <span class="tag good">In your library</span>{" "}
+            {!isSingle && <span class="muted">{versionName(book)}</span>}
+          </div>
+          <div class="actions owned">
+            {status.hasUpdate && (
+              <DownloadForm books={[book]} label="Update" primary />
+            )}
+            <a class="button" href={`/library#zim-${status.localZimId}`}>
+              Show in library
+            </a>
+          </div>
+        </div>
+      ))}
+      {available.length > 0 &&
+        (hasOne ? (
+          <details>
+            <summary class="small muted">Other versions</summary>
+            <DownloadForm books={available} label="Download" primary={false} />
+          </details>
+        ) : (
+          <DownloadForm
+            books={available}
+            label={message ? "Try again" : "Download"}
+            primary
+          />
+        ))}
+      {message && (
+        <p class="small error-text" role="alert">
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function BookItem({
+  group,
+  language,
+  states,
+}: {
+  group: BookGroup;
+  language: string;
+  states: BookStates;
+}) {
+  const { title, topic, variants } = group;
+  const [book] = variants;
+  const contents = [
+    book.hasPictures && "pictures",
+    book.hasVideos && "videos",
+  ].filter(Boolean);
+  const onlineName = parseZimName(book.url ?? book.name).series;
+
+  return (
+    <li class="item">
+      {book.hasIcon ? (
+        <img src={`/browse/icon/${book.id}`} alt="" loading="lazy" />
+      ) : (
+        <div class="no-icon"></div>
+      )}
+      <div>
+        <h3>{title}</h3>
+        {book.description && <p class="description">{book.description}</p>}
+        <div class="facts">
+          <span class="tag">{topicLabel(topic)}</span>
+          {book.language && book.language !== language && (
+            <span title={book.language.split(",").map(languageName).join(", ")}>
+              {languageSummary(book.language)}
+            </span>
+          )}
+          {book.articleCount ? (
+            <span title={plural(book.articleCount, "article")}>
+              {formatCount(book.articleCount)}{" "}
+              {book.articleCount === 1 ? "article" : "articles"}
+            </span>
+          ) : null}
+          {variants.length === 1 && contents.length > 0 && (
+            <span>With {contents.join(" and ")}</span>
+          )}
+          {book.date && <span>{formatMonth(book.date)}</span>}
+          <a
+            href={`https://library.kiwix.org/viewer#${encodeURIComponent(onlineName)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Preview ${title} online`}
+          >
+            Preview online
+          </a>
+        </div>
+      </div>
+      <BookActions variants={variants} states={states} />
+    </li>
+  );
+}
+
+/** One page of results, followed by a placeholder that loads the next one */
+function BookItems({
   groups,
   filters,
   offset,
@@ -243,119 +293,252 @@ function BookList({
   filters: Filters;
   offset: number;
 }) {
-  if (groups.length === 0) {
-    return (
-      <div class="col-12">
-        <div class="alert alert-info">
-          No books found matching your criteria.
-        </div>
-      </div>
-    );
-  }
-
-  const libraryStatus = getLibraryStatusMap();
-  const downloads = new Map(getDownloads().map((d) => [d.bookId, d]));
+  const states = getBookStates();
   const nextOffset = offset + PAGE_SIZE;
 
   return (
     <>
       {groups.slice(offset, nextOffset).map((group) => (
-        <BookCard
-          group={group}
-          libraryStatus={libraryStatus}
-          downloads={downloads}
-        />
+        <BookItem group={group} language={filters.language} states={states} />
       ))}
       {nextOffset < groups.length && (
-        // Replaces itself with the next page once scrolled into view
-        <div
-          class="col-12 text-center py-3"
-          hx-get={buildUrl("/browse/search", filters, nextOffset)}
+        <li
+          class="load-more"
+          hx-get={buildUrl("/browse/more", filters, nextOffset)}
           hx-trigger="revealed"
           hx-swap="outerHTML"
         >
-          <div class="spinner-border text-primary" role="status">
-            <span class="visually-hidden">Loading more...</span>
-          </div>
-        </div>
+          Loading more...
+        </li>
       )}
     </>
   );
 }
 
-function TagFilter({ filters }: { filters: Filters }) {
-  const selected = filters.tags;
-  const unselected = getAvailableTags(filters).filter(
-    (tag) => !selected.includes(tag)
+function FilterPanel({
+  filters,
+  result,
+}: {
+  filters: Filters;
+  result: SearchResult;
+}) {
+  const languages = getUniqueLanguages()
+    .map((code) => ({ code, label: languageName(code) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const total = result.topics.reduce((sum, { count }) => sum + count, 0);
+  const topics = [{ id: "", label: "All topics", count: total }].concat(
+    result.topics.map(({ id, count }) => ({ id, label: topicLabel(id), count }))
   );
+  // Keep the selected topic visible, or there would be no way to see why
+  // nothing is found
+  if (!topics.some(({ id }) => id === filters.topic)) {
+    topics.push({
+      id: filters.topic,
+      label: topicLabel(filters.topic),
+      count: 0,
+    });
+  }
 
   return (
-    <div class="mb-3 d-flex align-items-center flex-wrap gap-2">
-      <small class="text-muted">Tags:</small>
-
-      {unselected.length > 0 && (
+    <div class="filters">
+      <div>
+        <label class="label" for="lang">
+          Language
+        </label>
         <select
-          class="form-select form-select-sm"
-          style="width: auto; min-width: 150px;"
-          name="tag"
-          form="search-form"
-          aria-label="Add tag"
+          id="lang"
+          name="lang"
+          form="find"
           onchange="this.form.requestSubmit()"
         >
-          <option value="">+ Add tag...</option>
-          {unselected.map((tag) => (
-            <option value={tag}>{tag}</option>
+          <option value="">All languages</option>
+          {languages.map(({ code, label }) => (
+            <option value={code} selected={code === filters.language}>
+              {label}
+            </option>
           ))}
         </select>
-      )}
-
-      {selected.length === 0 && <span class="badge bg-secondary">All Tags</span>}
-      {selected.map((tag) => (
-        <a
-          href={buildUrl("/browse", {
-            ...filters,
-            tags: selected.filter((other) => other !== tag),
-          })}
-          class="badge bg-primary text-decoration-none"
-        >
-          {tag} &times;
-        </a>
-      ))}
+      </div>
+      <fieldset>
+        <legend>Topic</legend>
+        <div class="topics">
+          {topics.map(({ id, label, count }) => (
+            <label class="topic">
+              <input
+                class="visually-hidden"
+                type="radio"
+                id={`topic-${id || "all"}`}
+                name="topic"
+                value={id}
+                form="find"
+                checked={id === filters.topic}
+                onchange="this.form.requestSubmit()"
+              />
+              <span>{label}</span>
+              <span>{count.toLocaleString("en")}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
     </div>
   );
 }
 
-function FilterSelect({
-  name,
-  label,
-  options,
-  selected,
-}: {
-  name: string;
-  label: string;
-  options: { value: string; label: string }[];
-  selected: string;
-}) {
+function SortSelect({ filters }: { filters: Filters }) {
+  const labels: Record<SortOrder, string> = {
+    // Without a search, the books with the most content come first
+    relevance: filters.query ? "Best match" : "Most articles",
+    articles: "Most articles",
+    newest: "Newest",
+    smallest: "Smallest download",
+    title: "Title",
+  };
   return (
-    <select
-      class="form-select"
-      name={name}
-      aria-label={label}
-      onchange="this.form.requestSubmit()"
-    >
-      <option value="">{label}</option>
-      {options.map((option) => (
-        <option value={option.value} selected={option.value === selected}>
-          {option.label}
-        </option>
-      ))}
-    </select>
+    <label>
+      Sort by
+      <select
+        id="sort"
+        name="sort"
+        form="find"
+        onchange="this.form.requestSubmit()"
+      >
+        {SORT_ORDERS.filter((id) => filters.query || id !== "articles").map(
+          (id) => (
+            <option value={id} selected={id === filters.sort}>
+              {labels[id]}
+            </option>
+          )
+        )}
+      </select>
+    </label>
+  );
+}
+
+function NoResults({
+  filters,
+  result,
+}: {
+  filters: Filters;
+  result: SearchResult;
+}) {
+  const inOtherTopics = result.topics.reduce((sum, t) => sum + t.count, 0);
+  const language = languageName(filters.language);
+
+  return (
+    <div class="empty">
+      <h2>
+        {filters.query ? `Nothing found for "${filters.query}"` : "Nothing found"}
+        {filters.topic && inOtherTopics > 0
+          ? ` in ${topicLabel(filters.topic)}`
+          : result.otherLanguages > 0 && ` in ${language}`}
+      </h2>
+      <p>
+        {inOtherTopics > 0 || result.otherLanguages > 0
+          ? "There are results outside your filters."
+          : "Try a more general word, such as a subject or the name of a website."}
+      </p>
+      <div class="buttons">
+        {inOtherTopics > 0 ? (
+          <a
+            class="button primary"
+            href={buildUrl("/browse", { ...filters, topic: "" })}
+          >
+            Show {plural(inOtherTopics, "result")} in all topics
+          </a>
+        ) : result.otherLanguages > 0 ? (
+          <a
+            class="button primary"
+            href={buildUrl("/browse", { ...filters, language: "", topic: "" })}
+          >
+            Show {plural(result.otherLanguages, "result")} in all languages
+          </a>
+        ) : (
+          <a
+            class="button"
+            href={buildUrl("/browse", { ...filters, query: "", topic: "" })}
+          >
+            Show everything
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Results({ filters }: { filters: Filters }) {
+  const result = searchBooks(filters);
+  const { groups, correctedQuery, isPartial } = result;
+
+  return (
+    <div id="browse" class="browse">
+      <FilterPanel filters={filters} result={result} />
+      <section aria-label="Results">
+        {groups.length === 0 ? (
+          <NoResults filters={filters} result={result} />
+        ) : (
+          <>
+            <div class="results-head">
+              <h2 role="status">
+                {plural(groups.length, filters.query ? "result" : "book")}
+              </h2>
+              <SortSelect filters={filters} />
+            </div>
+            {(correctedQuery || isPartial) && (
+              <p class="notice">
+                Nothing found for "{filters.query}".{" "}
+                {isPartial ? (
+                  "These match some of the words."
+                ) : (
+                  <>
+                    Showing results for{" "}
+                    <a
+                      href={buildUrl("/browse", {
+                        ...filters,
+                        query: correctedQuery ?? "",
+                      })}
+                    >
+                      {correctedQuery}
+                    </a>{" "}
+                    instead.
+                  </>
+                )}
+              </p>
+            )}
+            <ul class="list">
+              <BookItems groups={groups} filters={filters} offset={0} />
+            </ul>
+          </>
+        )}
+      </section>
+    </div>
   );
 }
 
 app.get("/", (c) => {
   const filters = readFilters(c);
   const languages = getUniqueLanguages();
+
+  if (languages.length === 0 && getCatalogStats().totalBooks === 0) {
+    return c.html(
+      <Layout title="Find" activeNav="browse">
+        <div
+          class="empty"
+          hx-get="/browse"
+          hx-trigger="every 5s"
+          hx-target="main"
+          hx-select="main"
+          hx-swap="outerHTML"
+        >
+          <h1>Getting the catalog from Kiwix</h1>
+          <p>
+            This takes about a minute the first time. The books show up here by
+            themselves. If they don't, start the sync in the{" "}
+            <a href="/settings">settings</a> to see what is wrong.
+          </p>
+        </div>
+      </Layout>
+    );
+  }
 
   // Remember the language between visits
   if (c.req.query("lang") !== undefined) {
@@ -365,100 +548,73 @@ app.get("/", (c) => {
       httpOnly: true,
     });
   } else {
-    const remembered = getCookie(c, LANGUAGE_COOKIE) ?? "";
-    if (languages.includes(remembered)) filters.language = remembered;
+    const remembered = getCookie(c, LANGUAGE_COOKIE);
+    filters.language =
+      remembered === "" || (remembered && languages.includes(remembered))
+        ? remembered
+        : preferredLanguage(c.req.header("accept-language"), languages);
   }
-
-  if (getCatalogStats().totalBooks === 0) {
-    return c.html(
-      <Layout title="Browse - ZIM Library" activeNav="browse">
-        <h1>Browse Kiwix Library</h1>
-        <div class="alert alert-warning">
-          <strong>The catalog is empty.</strong> It is downloaded automatically
-          on first start, which can take a minute. If it doesn't show up after
-          reloading this page, sync it from the{" "}
-          <a href="/settings">settings</a>.
-        </div>
-      </Layout>
-    );
-  }
-
-  const groups = groupVariants(searchBooks(filters));
 
   return c.html(
-    <Layout title="Browse - ZIM Library" activeNav="browse">
-      <h1>Browse Kiwix Library</h1>
-      <p class="text-muted">
-        Search and download ZIM files from the Kiwix catalog.
-      </p>
-
-      <div class="card mb-4">
-        <div class="card-body">
-          <form id="search-form" action="/browse">
-            <div class="row g-3">
-              <div class="col-md-4">
-                <input
-                  type="search"
-                  class="form-control"
-                  name="q"
-                  placeholder="Search books..."
-                  value={filters.query}
-                />
-              </div>
-              <div class="col-md-3">
-                <FilterSelect
-                  name="lang"
-                  label="All Languages"
-                  options={languages
-                    .map((value) => ({ value, label: languageName(value) }))
-                    .sort((a, b) => a.label.localeCompare(b.label))}
-                  selected={filters.language}
-                />
-              </div>
-              <div class="col-md-3">
-                <FilterSelect
-                  name="category"
-                  label="All Categories"
-                  options={getUniqueCategories().map((value) => ({
-                    value,
-                    label: value.replace(/_/g, " "),
-                  }))}
-                  selected={filters.category}
-                />
-              </div>
-              <div class="col-md-2">
-                <button type="submit" class="btn btn-primary w-100">
-                  Search
-                </button>
-              </div>
-            </div>
-            {filters.tags.map((tag) => (
-              <input type="hidden" name="tag" value={tag} />
-            ))}
-          </form>
+    <Layout title="Find" activeNav="browse">
+      <div class="page-head">
+        <div>
+          <h1>Find something to read offline</h1>
+          <p>
+            Wikipedia, manuals, courses, books and whole websites. Download them
+            once and read them without internet.
+          </p>
         </div>
       </div>
-
-      <TagFilter filters={filters} />
-
-      <p class="text-muted mb-3">
-        {groups.length.toLocaleString()} available books
-      </p>
-
-      <div class="row">
-        <BookList groups={groups} filters={filters} offset={0} />
-      </div>
+      <form
+        id="find"
+        class="search"
+        role="search"
+        action="/browse"
+        hx-get="/browse"
+        hx-trigger="submit, input changed delay:300ms from:#q"
+        hx-target="#browse"
+        hx-select="#browse"
+        hx-swap="outerHTML"
+        hx-replace-url="true"
+        hx-sync="this:replace"
+        hx-indicator="#browse"
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-4-4" />
+        </svg>
+        <input
+          type="search"
+          id="q"
+          name="q"
+          value={filters.query}
+          placeholder="Search, e.g. medicine, python or repair"
+          aria-label="Search the catalog"
+          autocomplete="off"
+        />
+      </form>
+      <Results filters={filters} />
     </Layout>
   );
 });
 
 // Further result pages, loaded while scrolling
-app.get("/search", (c) => {
+app.get("/more", (c) => {
   const filters = readFilters(c);
   const offset = Math.max(parseInt(c.req.query("offset") ?? "0", 10) || 0, 0);
   return c.html(
-    <BookList
-      groups={groupVariants(searchBooks(filters))}
+    <BookItems
+      groups={searchBooks(filters).groups}
       filters={filters}
       offset={offset}
     />
@@ -477,19 +633,22 @@ app.get("/icon/:id", (c) => {
 
 function renderActions(c: Context, bookId: string, error?: string) {
   const book = getBookById(bookId);
-  if (!book) return c.text("Book not found", 404);
+  if (!book) return c.text("This book is no longer in the catalog.", 404);
   return c.html(
-    <BookActions
-      book={book}
-      libraryStatus={getLibraryStatusMap().get(bookId)}
-      download={getDownloadByBookId(bookId)}
-      error={error}
-    />
+    <>
+      <BookActions
+        variants={getVariants(book)}
+        states={getBookStates()}
+        error={error}
+      />
+      <DownloadCount outOfBand />
+    </>
   );
 }
 
-app.post("/download/:id", async (c) => {
-  const bookId = c.req.param("id");
+app.post("/download", async (c) => {
+  const { book } = await c.req.parseBody();
+  const bookId = String(book);
   try {
     await startDownload(bookId);
     return renderActions(c, bookId);
@@ -498,6 +657,6 @@ app.post("/download/:id", async (c) => {
   }
 });
 
-app.get("/download/:id/status", (c) => renderActions(c, c.req.param("id")));
+app.get("/actions/:id", (c) => renderActions(c, c.req.param("id")));
 
 export default app;

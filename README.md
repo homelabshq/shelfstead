@@ -10,7 +10,8 @@ Download Wikipedia, Stack Exchange, Project Gutenberg and thousands of other sit
 
 ## Features
 
-- Search the Kiwix catalog by text, language, category and tag
+- Search that puts the best match first, forgives typos and understands words like "repair" or "travel"
+- Browse the Kiwix catalog by topic and language
 - Download queue with progress, speed, pause, resume and cancel
 - Downloads from several mirrors at once, checks the data against the checksums from Kiwix and repairs damaged parts
 - Interrupted downloads continue after a restart or power cut
@@ -18,6 +19,7 @@ Download Wikipedia, Stack Exchange, Project Gutenberg and thousands of other sit
 - Speed limit and download hours, for example only at night
 - Notifications on your phone when a download finishes or fails
 - New downloads appear in kiwix-serve without restarting it
+- Works on phones, and follows the light or dark mode of your device
 
 ## Installation
 
@@ -72,16 +74,16 @@ Both start again automatically when the server reboots.
 
 ## First steps
 
-1. Open `http://<your-server>:3000`. The catalog is downloaded on the first start, so if it is empty, wait a minute and reload the page.
-2. Pick a language, search for something and click **Download**. A small file is good for a first try.
+1. Open `http://<your-server>:3000`. The catalog is downloaded on the first start, which takes about a minute.
+2. Search for something, or pick a topic, and click **Download**. The button shows the size; a small file is good for a first try.
 3. Follow the progress on the **Downloads** page.
-4. When it is finished, open **Library** and click **View** to read it.
+4. When it is finished, open **My library** and click **Read**.
 
-Many books come in several variants, which differ a lot in size:
+Many books come in several versions, which differ a lot in size. Choose one above the **Download** button:
 
-| Variant | Content | In the file name |
+| Version | Content | In the file name |
 |---------|---------|------------------|
-| Complete, with pictures | Complete articles with pictures | `maxi` |
+| With pictures | Complete articles with pictures | `maxi` |
 | Without pictures | Complete articles without pictures | `nopic` |
 | Introductions only | The introduction and infobox of each article | `mini` |
 
@@ -93,7 +95,7 @@ All of these are optional. Run `docker compose up -d` after changing them.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `KIWIX_SERVE_URL` | automatic | Fixed address for the **View** buttons, see [Using several addresses](#using-several-addresses) |
+| `KIWIX_SERVE_URL` | automatic | Fixed address for the **Read** buttons, see [Using several addresses](#using-several-addresses) |
 | `TZ` | `UTC` | Time zone for the sync schedule and displayed times |
 | `PUID`, `PGID` | `1000` | User and group that own the downloaded files |
 | `APP_PORT` | `3000` | Port of ZIM Library Manager |
@@ -113,21 +115,21 @@ The folder has to exist and belong to the user from `PUID`.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Download Folder | `/app/zim-files` | Folder inside the container. Leave it as it is and use `ZIM_DIR` instead |
-| Kiwix-Serve URL | automatic | Same as `KIWIX_SERVE_URL` |
-| Simultaneous Downloads | `2` | Further downloads wait in the queue |
-| Speed Limit | `0` | In MB/s, for all downloads together. 0 means no limit |
-| Download Hours | always | For example 01:00 to 07:00. Outside these hours, downloads wait and continue later |
+| Folder | `/app/zim-files` | Folder inside the container. Leave it as it is and use `ZIM_DIR` instead |
+| Address of Kiwix | automatic | Same as `KIWIX_SERVE_URL` |
+| Downloads at a time | `2` | Further downloads wait in the queue |
+| Speed limit | `0` | In MB/s, for all downloads together. 0 means no limit |
+| Only download between | always | For example 01:00 to 07:00. Outside these hours, downloads wait and continue later |
 | Notifications | off | Address of an [ntfy](https://ntfy.sh) topic, see [Notifications](#notifications) |
-| Catalog Sync Schedule | `0 0 * * *` | When to refresh the catalog, check for updates and start automatic ones, as a [cron expression](https://crontab.guru). The default is every day at midnight |
+| Check for new versions | every night | When to refresh the catalog, check for updates and start automatic ones. **Custom** takes a [cron expression](https://crontab.guru) |
 
-A Kiwix-Serve URL saved here is used instead of the one from the `.env` file.
+An address of Kiwix saved here is used instead of the one from the `.env` file.
 
 ### Using several addresses
 
-You can open the app through any address that reaches your server, without setting anything up. The **View** buttons use the same address with the port of kiwix-serve:
+You can open the app through any address that reaches your server, without setting anything up. The **Read** buttons use the same address with the port of kiwix-serve:
 
-| You open | View opens |
+| You open | Read opens |
 |----------|------------|
 | `http://192.168.1.10:3000` | `http://192.168.1.10:8080` |
 | `http://myserver.local:3000` | `http://myserver.local:8080` |
@@ -135,7 +137,7 @@ You can open the app through any address that reaches your server, without setti
 
 Names ending in `.local` need Avahi (mDNS) on the server and only work in your home network. Short Tailscale names need MagicDNS.
 
-If you use a reverse proxy or HTTPS, kiwix-serve usually has an address of its own. Set it as `KIWIX_SERVE_URL`, for example `https://kiwix.example.com`. **View** then always opens that address.
+If you use a reverse proxy or HTTPS, kiwix-serve usually has an address of its own. Set it as `KIWIX_SERVE_URL`, for example `https://kiwix.example.com`. **Read** then always opens that address.
 
 ## Everyday use
 
@@ -145,7 +147,7 @@ If you use a reverse proxy or HTTPS, kiwix-serve usually has an address of its o
 
 ### Updating a book
 
-When Kiwix publishes a newer release, the book gets an **Update Available** badge. **Update** downloads the new release next to the old one, so you need space for both. The old file is then marked **Old Version** and stays until you delete it.
+When Kiwix publishes a newer release, the book is marked **Update available**. **Update** downloads the new release next to the old one, so you need space for both. The old file is then marked **Old version** and stays until you delete it.
 
 To have this done for you, choose one of these under **Automatic updates** in the library:
 
@@ -155,11 +157,11 @@ To have this done for you, choose one of these under **Automatic updates** in th
 | On, keep old version | New releases are downloaded when the catalog is synced. You delete old versions yourself |
 | On, delete old version | The same, but older versions of the book are deleted once the new file is complete and checked. This also applies if you click **Update** yourself |
 
-The setting is remembered per book and variant. If you pause or cancel an automatic update, it is not started again.
+The setting is remembered per book and version. If you pause or cancel an automatic update, it is not started again.
 
 ### Adding ZIM files you already have
 
-Copy them into the `zim-files` folder, then click **Rescan Library** on the Library page. Keep the original file names, because updates are recognized by them.
+Copy them into the `zim-files` folder, then click **Rescan folder** on the My library page. Keep the original file names, because updates are recognized by them.
 
 ### Notifications
 
@@ -196,7 +198,7 @@ This is a fork of [w3cj/zim-library-manager](https://github.com/w3cj/zim-library
    ```bash
    sudo chown -R "$(id -u):$(id -g)" data zim-files
    ```
-4. If you had set a Kiwix-Serve URL, clear it on the settings page to let **View** follow [the address you are using](#using-several-addresses).
+4. If you had set an address for Kiwix, clear it on the settings page to let **Read** follow [the address you are using](#using-several-addresses).
 
 ## Security
 
@@ -217,10 +219,10 @@ The `data` or ZIM folder belongs to another user. Compare `ls -ln` with `PUID` a
 Another program uses the port. Set `APP_PORT` or `KIWIX_PORT` in the `.env` file.
 
 **The catalog stays empty**
-Click **Sync Catalog Now** on the settings page to see the error. The server needs access to `download.kiwix.org`.
+Click **Check now** on the settings page to see the error. The server needs access to `download.kiwix.org`.
 
-**"View" opens the wrong page or nothing**
-Clear the Kiwix-Serve URL on the settings page, unless kiwix-serve has its own address. If you don't use the compose file, `KIWIX_PORT` has to match the port of kiwix-serve.
+**"Read" opens the wrong page or nothing**
+Clear the address of Kiwix on the settings page, unless kiwix-serve has its own address. If you don't use the compose file, `KIWIX_PORT` has to match the port of kiwix-serve.
 
 **Buttons show "Forbidden"**
 Your reverse proxy doesn't pass on the `Host` header, see [Security](#security).

@@ -14,7 +14,7 @@ This file provides guidance for AI coding agents working with this codebase.
 | Language | TypeScript (ES modules) |
 | Web Framework | [Hono](https://hono.dev/) with JSX |
 | Frontend | [HTMX](https://htmx.org/) |
-| Styling | Bootstrap 5 (Bootswatch Darkly theme) |
+| Styling | Plain CSS in `public/styles/app.css` (light and dark), no build step |
 | Database | SQLite with [Drizzle ORM](https://orm.drizzle.team/) |
 | Downloads | aria2 (system dependency) |
 
@@ -24,7 +24,8 @@ This file provides guidance for AI coding agents working with this codebase.
 src/
 ├── index.tsx              # App entry point, Hono server setup
 ├── components/
-│   └── Layout.tsx         # Base HTML layout (nav, head, scripts)
+│   ├── Layout.tsx         # Base HTML layout (nav, head, scripts)
+│   └── format.ts          # Numbers, dates and durations for display
 ├── db/
 │   ├── schema.ts          # Drizzle database schema
 │   ├── index.ts           # Database client initialization
@@ -35,7 +36,9 @@ src/
 │   ├── library.tsx        # Local ZIM file management
 │   └── settings.tsx       # App configuration
 └── services/
-    ├── catalog.ts         # Kiwix catalog sync & search
+    ├── catalog.ts         # Kiwix catalog sync, filters and grouping
+    ├── search.ts          # Ranking and typo correction
+    ├── topics.ts          # Readable topics and extra search words
     ├── catalog-parser.ts  # Fetches and parses the Kiwix XML
     ├── catalog-worker.ts  # Runs the parser off the main thread
     ├── downloader.ts      # Download queue
@@ -105,7 +108,7 @@ Five tables defined in `src/db/schema.ts`:
 - **JSX Runtime**: Uses Hono's JSX (`jsxImportSource: "hono/jsx"`)
 - **ES Modules**: All imports use ESM syntax
 - **Tests**: `node:test` files in `test/`; import `./setup.js` first so they use a temporary database
-- **Vendored Frontend Libs**: HTMX, Bootstrap are in `public/`
+- **Frontend**: HTMX is vendored in `public/scripts`; `app.js` holds the few lines of our own
 
 ## External Integrations
 

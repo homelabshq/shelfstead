@@ -20,12 +20,16 @@ export interface TestBook {
   tags?: string;
   sizeKb?: number;
   baseUrl?: string;
+  name?: string;
+  description?: string;
+  articles?: number;
 }
 
 export function catalogXml(books: TestBook[]): string {
   const entries = books.map(
     (b) =>
-      `<book id="${b.id}" name="test" title="${b.title ?? b.id}" language="${b.language ?? "eng"}" ` +
+      `<book id="${b.id}" name="${b.name ?? "test"}" title="${b.title ?? b.id}" language="${b.language ?? "eng"}" ` +
+      `description="${b.description ?? ""}" articleCount="${b.articles ?? 1}" ` +
       `tags="${b.tags ?? ""}" size="${b.sizeKb ?? 1}" date="2026-01-01" favicon="aWNvbg==" ` +
       `url="${b.baseUrl ?? "http://127.0.0.1:9"}/${b.file}.meta4"/>`
   );

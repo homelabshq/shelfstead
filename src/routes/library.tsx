@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { Layout } from "../components/Layout.js";
+import { formatCount, formatMonth } from "../components/format.js";
 import {
   getLocalLibrary,
   getLocalZim,
@@ -28,7 +29,7 @@ const MODE_LABELS: Record<AutoUpdateMode, string> = {
   replace: "On, delete old version",
 };
 
-function ZimCard({
+function ZimItem({
   zim,
   kiwixServeUrl,
   autoUpdate,
@@ -38,118 +39,84 @@ function ZimCard({
   autoUpdate: AutoUpdateMode;
 }) {
   const book = zim.catalogInfo;
+  const title = book?.title ?? zim.fileName;
   const variant = variantLabel(zim.fileName);
+  const { release } = parseZimName(zim.fileName);
   // Without a release in the name, there is no way to tell what is newer
-  const canUpdate =
-    book && !zim.isOldRelease && parseZimName(zim.fileName).release;
+  const canUpdate = book && !zim.isOldRelease && release;
+  const hasUpdate = zim.hasUpdate && !zim.isOldRelease && book;
   const contentName = zim.fileName.replace(/\.zim$/i, "");
 
   return (
-    <div class="card mb-3" id={`zim-${zim.id}`}>
-      <div class="card-body">
-        <div class="d-flex justify-content-between align-items-start">
-          <div class="d-flex align-items-start">
-            {book?.hasIcon ? (
-              <img
-                src={`/browse/icon/${book.id}`}
-                alt=""
-                loading="lazy"
-                class="me-3"
-                width="48"
-                height="48"
-              />
-            ) : null}
-            <div>
-              <h5 class="card-title mb-1">
-                {book?.title ?? zim.fileName}
-                {zim.isOldRelease ? (
-                  <span class="badge bg-secondary ms-2">Old Version</span>
-                ) : (
-                  zim.hasUpdate && (
-                    <span class="badge bg-warning text-dark ms-2">
-                      Update Available
-                    </span>
-                  )
-                )}
-              </h5>
-              <p class="text-muted mb-1 small">
-                {book?.description || "No description available"}
-              </p>
-              <p class="text-muted mb-1 small">{zim.fileName}</p>
-              <div class="small">
-                <span class="text-muted me-3">
-                  Size: {formatBytes(zim.fileSize ?? 0)}
-                </span>
-                {book?.language && (
-                  <span class="badge bg-secondary me-2">
-                    {book.language.split(",").map(languageName).join(", ")}
-                  </span>
-                )}
-                {variant ? (
-                  <span class="badge bg-success me-2">{variant}</span>
-                ) : (
-                  book?.hasPictures && (
-                    <span class="badge bg-success me-2">pics</span>
-                  )
-                )}
-                {book?.hasVideos && (
-                  <span class="badge bg-success me-2">vids</span>
-                )}
-                {book?.articleCount ? (
-                  <span class="text-muted">
-                    {book.articleCount.toLocaleString()} articles
-                  </span>
-                ) : null}
-              </div>
-              {canUpdate && (
-                <label class="small d-flex align-items-center gap-2 mt-2">
-                  <span class="text-nowrap">Automatic updates:</span>
-                  <select
-                    class="form-select form-select-sm w-auto"
-                    name="mode"
-                    hx-post={`/library/${zim.id}/auto-update`}
-                    hx-trigger="change"
-                  >
-                    {AUTO_UPDATE_MODES.map((mode) => (
-                      <option value={mode} selected={mode === autoUpdate}>
-                        {MODE_LABELS[mode]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          </div>
-          <div class="btn-group btn-group-sm">
-            <a
-              href={`${kiwixServeUrl}/viewer#${encodeURIComponent(contentName)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="btn btn-outline-info"
-              title="Open in Kiwix-Serve"
-            >
-              View
-            </a>
-            {zim.hasUpdate && !zim.isOldRelease && book && (
-              <button
-                class="btn btn-outline-info"
-                hx-post={`/library/${zim.id}/update`}
-                hx-confirm={`Download the latest version of ${book.title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is ${autoUpdate === "replace" ? "deleted afterwards" : "kept until you delete it"}.`}
-              >
-                Update
-              </button>
-            )}
-            <button
-              class="btn btn-outline-danger"
-              hx-delete={`/library/${zim.id}`}
-              hx-confirm={`Delete ${zim.fileName}? This cannot be undone.`}
-            >
-              Delete
-            </button>
-          </div>
+    <li class="item" id={`zim-${zim.id}`}>
+      {book?.hasIcon ? (
+        <img src={`/browse/icon/${book.id}`} alt="" loading="lazy" />
+      ) : (
+        <div class="no-icon"></div>
+      )}
+      <div>
+        <h3>{title}</h3>
+        {book?.description && <p class="description">{book.description}</p>}
+        <div class="facts">
+          {zim.isOldRelease && <span class="tag">Old version</span>}
+          {hasUpdate && <span class="tag warn">Update available</span>}
+          <span>{formatBytes(zim.fileSize ?? 0)}</span>
+          {variant && <span>{variant}</span>}
+          {book?.language && (
+            <span>{book.language.split(",").map(languageName).join(", ")}</span>
+          )}
+          {book?.articleCount ? (
+            <span>{formatCount(book.articleCount)} articles</span>
+          ) : null}
+          {release && <span>{formatMonth(release)}</span>}
         </div>
+        {book && <p class="small muted file-name">{zim.fileName}</p>}
+        {canUpdate && (
+          <label class="small inline auto-update">
+            Automatic updates
+            <select
+              name="mode"
+              hx-post={`/library/${zim.id}/auto-update`}
+              hx-trigger="change"
+            >
+              {AUTO_UPDATE_MODES.map((mode) => (
+                <option value={mode} selected={mode === autoUpdate}>
+                  {MODE_LABELS[mode]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
-    </div>
+      <div class="actions row">
+        <a
+          class="button primary"
+          href={`${kiwixServeUrl}/viewer#${encodeURIComponent(contentName)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Read
+        </a>
+        {hasUpdate && (
+          <button
+            class="button"
+            hx-post={`/library/${zim.id}/update`}
+            hx-confirm={`Download the latest version of ${title} (${formatBytes((book.size ?? 0) * 1024)})? The current file is ${autoUpdate === "replace" ? "deleted afterwards" : "kept until you delete it"}.`}
+            data-confirm-label="Download"
+          >
+            Update
+          </button>
+        )}
+        <button
+          class="button danger"
+          hx-delete={`/library/${zim.id}`}
+          hx-confirm={`Delete ${zim.fileName}? You would have to download it again to read it.`}
+          data-confirm-label="Delete"
+        >
+          Delete
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -165,61 +132,61 @@ function LibraryView({ host }: { host: string | undefined }) {
 
   return (
     <div id="library" hx-target="#library" hx-swap="outerHTML">
-      <div class="d-flex justify-content-between align-items-center mb-4">
+      <div class="page-head">
         <div>
-          <h1 class="mb-0">My Library</h1>
-          <p class="text-muted mb-0">
-            {zims.length} ZIM file{zims.length !== 1 ? "s" : ""} in your library
-            {updateCount > 0 && (
-              <span class="badge bg-info ms-2">
-                {updateCount} update{updateCount !== 1 ? "s" : ""} available
-              </span>
-            )}
+          <h1>My library</h1>
+          <p>
+            {zims.length === 1 ? "1 file" : `${zims.length} files`},{" "}
+            {formatBytes(totalSize)} in {getSetting("downloadFolder")}
+            {updateCount > 0 &&
+              `. ${updateCount} ${updateCount === 1 ? "has an update" : "have updates"}.`}
           </p>
         </div>
-        {totalSize > 0 && (
-          <div class="text-end">
-            <div class="small text-muted">Library Size</div>
-            <div class="h5 mb-0">{formatBytes(totalSize)}</div>
-          </div>
-        )}
-      </div>
-
-      <div class="mb-3">
-        <button class="btn btn-outline-light btn-sm" hx-post="/library/scan">
-          Rescan Library
-        </button>
-      </div>
-
-      <div class="card mb-4">
-        <div class="card-header">
-          <div class="small mb-0">
-            <strong>Download Folder:</strong> {getSetting("downloadFolder")}
-          </div>
-          <div class="small mb-0">
-            <strong>Kiwix-Serve URL:</strong>{" "}
-            <a href={kiwixServeUrl} target="_blank" rel="noopener noreferrer">
-              {kiwixServeUrl}
-            </a>
-          </div>
+        <div class="buttons">
+          <button
+            class="button"
+            hx-post="/library/scan"
+            hx-disabled-elt="this"
+            title="Look for files you added or removed yourself"
+          >
+            Rescan folder
+          </button>
+          <a
+            class="button"
+            href={kiwixServeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open Kiwix
+          </a>
         </div>
       </div>
 
       {zims.length === 0 ? (
-        <div class="alert alert-secondary">
-          No ZIM files found. <a href="/browse">Browse the catalog</a> to
-          download some content.
+        <div class="empty">
+          <h2>Your library is empty</h2>
+          <p>
+            Finished downloads show up here. If you copied ZIM files to the
+            folder yourself, rescan it.
+          </p>
+          <div class="buttons">
+            <a class="button primary" href="/browse">
+              Find something to read
+            </a>
+          </div>
         </div>
       ) : (
-        zims.map((zim) => (
-          <ZimCard
-            zim={zim}
-            kiwixServeUrl={kiwixServeUrl}
-            autoUpdate={
-              autoUpdates.get(parseZimName(zim.fileName).series) ?? "off"
-            }
-          />
-        ))
+        <ul class="list">
+          {zims.map((zim) => (
+            <ZimItem
+              zim={zim}
+              kiwixServeUrl={kiwixServeUrl}
+              autoUpdate={
+                autoUpdates.get(parseZimName(zim.fileName).series) ?? "off"
+              }
+            />
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -227,7 +194,7 @@ function LibraryView({ host }: { host: string | undefined }) {
 
 app.get("/", (c) =>
   c.html(
-    <Layout title="Library - ZIM Library" activeNav="library">
+    <Layout title="My library" activeNav="library">
       <LibraryView host={c.req.header("host")} />
     </Layout>
   )
