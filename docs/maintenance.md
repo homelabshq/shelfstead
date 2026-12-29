@@ -18,6 +18,19 @@ docker compose pull && docker compose up -d
 
 This also updates kiwix-serve. Your settings and files are kept, and running downloads continue afterwards.
 
+### Choosing a version
+
+You get the latest [release](https://github.com/homelabshq/shelfstead/releases) by default. To use something else, change the end of the `image` line in `docker-compose.yml`:
+
+| Image | What you get |
+|-------|--------------|
+| `shelfstead:latest` | The latest release |
+| `shelfstead:1.0` | Only fixes for version 1.0 |
+| `shelfstead:1.0.0` | Exactly this version |
+| `shelfstead:edge` | Every change right away, before it is released. It can have bugs, so make a [backup](#backup) first |
+
+Going back to an older version is not always possible, because a newer one may have changed the database. Restore a backup from before the update if the older version doesn't start.
+
 ## Backup
 
 Your settings, the download list and the choices for automatic updates are in the `data` folder. Stop the app before you copy it:

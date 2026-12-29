@@ -114,6 +114,16 @@ Pausing stops the transfer and keeps the partial file; resuming queues the downl
 
 Kiwix gives every release a new catalog id, so ids can't link a file to its successor. Files and catalog entries are matched by file name without the date (`wikipedia_en_all_maxi`), and the date tells which is newer.
 
+## Releases
+
+Every push to `main` publishes the image `edge`. To publish a release, and with it `latest`:
+
+1. Set the `version` in `package.json` and push it to `main`
+2. Wait until the build is green
+3. Run `gh release create v1.2.3 --generate-notes`, and edit the notes so they tell users what changed
+
+A version with a suffix, such as `v1.2.3-beta.1`, does not change `latest`. Add `--prerelease` for those.
+
 ## License of Contributions
 
 Contributions are licensed under both MIT and Apache 2.0, like the project itself, unless you say otherwise.
