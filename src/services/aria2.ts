@@ -120,6 +120,12 @@ async function getDaemon(): Promise<Daemon> {
   return daemon;
 }
 
+/** For everything about existing transfers, which end with their daemon */
+async function getRunningDaemon(): Promise<Daemon> {
+  if (!daemon) throw new TemporaryError("aria2 stopped unexpectedly");
+  return daemon;
+}
+
 export interface TransferStatus {
   state: "active" | "waiting" | "paused" | "error" | "complete" | "removed";
   bytesDone: number;
@@ -161,7 +167,7 @@ export async function addTransfer(
 }
 
 export async function getTransfer(gid: string): Promise<TransferStatus> {
-  const { call } = await getDaemon();
+  const { call } = await getRunningDaemon();
   const status = await call<Record<string, string>>("tellStatus", gid, [
     "status",
     "completedLength",
@@ -181,7 +187,7 @@ export async function getTransfer(gid: string): Promise<TransferStatus> {
 
 /** Bytes per second a running transfer gets from each address it uses */
 export async function getMirrorSpeeds(gid: string): Promise<Map<string, number>> {
-  const { call } = await getDaemon();
+  const { call } = await getRunningDaemon();
   const files = await call<
     { servers: { uri: string; downloadSpeed: string }[] }[]
   >("getServers", gid);
@@ -194,7 +200,8 @@ export async function getMirrorSpeeds(gid: string): Promise<Map<string, number>>
 
 /** Stop a transfer and wait until aria2 no longer touches its files */
 export async function removeTransfer(gid: string): Promise<void> {
-  const { call } = await getDaemon();
+  if (!daemon) return; // Nothing touches the files any more
+  const { call } = await getRunningDaemon();
   await call("forceRemove", gid).catch(() => {}); // Fails if it just finished
   for (let i = 0; i < 100; i++) {
     const { state } = await getTransfer(gid);
@@ -205,7 +212,8 @@ export async function removeTransfer(gid: string): Promise<void> {
 }
 
 export async function forgetTransfer(gid: string): Promise<void> {
-  const { call } = await getDaemon();
+  if (!daemon) return;
+  const { call } = await getRunningDaemon();
   await call("removeDownloadResult", gid).catch(() => {});
 }
 

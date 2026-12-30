@@ -184,6 +184,7 @@ export async function findFaster(
     .sort((a, b) => (known.get(b) ?? 0) - (known.get(a) ?? 0))
     .slice(0, MAX_MIRRORS);
   const speeds = await measureMirrors(others, fileSize, signal);
+  if (signal.aborted) return null;
   const current = await getUsedSpeeds();
   const usedSpeeds = new Map(used.map((url) => [url, current.get(url) ?? 0]));
   rememberSpeeds(usedSpeeds);
