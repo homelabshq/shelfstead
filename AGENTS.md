@@ -24,6 +24,7 @@ This file provides guidance for AI coding agents working with this codebase.
 src/
 ├── index.tsx              # App entry point, Hono server setup
 ├── auth.ts                # Optional login from APP_AUTH
+├── reader.ts              # Optional entrance to kiwix-serve for visitors of the app
 ├── components/
 │   ├── Layout.tsx         # Base HTML layout (nav, head, scripts)
 │   ├── Icon.tsx           # Icons

@@ -1,18 +1,28 @@
 import { getSetting } from "./settings.js";
 
+/** The host the visitor used, without the port */
+export function getHostname(hostHeader: string | undefined): string {
+  const url = `http://${hostHeader}`;
+  return hostHeader && URL.canParse(url) ? new URL(url).hostname : "localhost";
+}
+
 /**
- * Address of kiwix-serve for links. Unless a fixed one is configured, it is on
- * the host the visitor used to reach this app, so links work from every network
- * the server is reachable on (LAN, .local name, VPN).
+ * Where visitors reach kiwix-serve, or our entrance to it. It is on the host
+ * they used to reach this app, so links work from every network the server is
+ * reachable on (LAN, .local name, VPN).
  */
+export function getReaderUrl(hostHeader: string | undefined): string {
+  return `http://${getHostname(hostHeader)}:${process.env.KIWIX_PORT || "8080"}`;
+}
+
+/** Address of kiwix-serve for links */
 export function getKiwixUrl(hostHeader: string | undefined): string {
   const fixed = getSetting("kiwixServeUrl");
   if (fixed) return fixed.replace(/\/+$/, "");
 
-  const appUrl = `http://${hostHeader}`;
-  const hostname =
-    hostHeader && URL.canParse(appUrl) ? new URL(appUrl).hostname : "localhost";
-  return `http://${hostname}:${process.env.KIWIX_PORT || "8080"}`;
+  // Through the app, so it can let the visitor in, see reader.ts
+  if (process.env.KIWIX_INTERNAL_URL) return "/read";
+  return getReaderUrl(hostHeader);
 }
 
 /** Name kiwix-serve gives a file in its addresses */

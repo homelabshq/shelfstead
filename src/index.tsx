@@ -5,6 +5,7 @@ import { csrf } from "hono/csrf";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { requireLogin } from "./auth.js";
+import { createReader, readRoutes } from "./reader.js";
 import {
   resumeInterruptedDownloads,
   stopAllDownloads,
@@ -63,6 +64,7 @@ app.route("/downloads", downloadsRoutes);
 app.route("/sources", sourcesRoutes);
 app.route("/library", libraryRoutes);
 app.route("/settings", settingsRoutes);
+app.route("/read", readRoutes);
 
 app.onError((err, c) => {
   // Thrown by middleware such as csrf, with the response to send
@@ -85,10 +87,20 @@ const server = serve({ fetch: app.fetch, port }, () =>
   console.log(`Server running at http://localhost:${port}`)
 );
 
+// Without this address, visitors open kiwix-serve directly
+const kiwixUrl = process.env.KIWIX_INTERNAL_URL;
+const readerPort = Number(process.env.READER_PORT) || 3001;
+const reader =
+  kiwixUrl &&
+  serve({ fetch: createReader(kiwixUrl).fetch, port: readerPort }, () =>
+    console.log(`Reader running at http://localhost:${readerPort}`)
+  );
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
     console.log("Shutting down...");
     server.close();
+    if (reader) reader.close();
     await stopAllDownloads();
     process.exit(0);
   });

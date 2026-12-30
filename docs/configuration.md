@@ -15,6 +15,7 @@ It is in the same folder as your `docker-compose.yml`. All values are optional. 
 | `APP_AUTH` | no login | Name and password for the app, for example `'anna:a long password'`. See [Login](access-and-security.md#login) |
 | `APP_PORT` | `3000` | Port of the app |
 | `KIWIX_PORT` | `8080` | Port of kiwix-serve |
+| `KIWIX_INTERNAL_URL` | off | Lets only people who can open the app read your books. Needs changes to the compose file, see [A login for your books](access-and-security.md#a-login-for-your-books) |
 | `ZIM_DIR` | `./zim-files` | Folder on your server for the ZIM files |
 | `KIWIX_SERVE_URL` | automatic | Fixed address for the **Read** buttons, see [Access and security](access-and-security.md#a-fixed-address-for-kiwix) |
 
