@@ -581,12 +581,13 @@ async function transferFromFastest(
   };
   let used = job.canTest ? await testMirrors(false) : withoutSlow(mirrors);
 
-  const lookForFaster = async (gid: string): Promise<void> => {
+  const lookForFaster = async (gid: string, ended: AbortSignal): Promise<void> => {
     // The tests would exceed the limit, and it may be what slows us down
     if (!job.canTest || Number(getSetting("speedLimit")) > 0) return;
-    job.next ??= await findFaster(used, mirrors, size, signal, () =>
+    const faster = await findFaster(used, mirrors, size, ended, () =>
       getMirrorSpeeds(gid)
     );
+    if (!ended.aborted) job.next ??= faster;
   };
 
   while (used.length > 0 && !signal.aborted) {
@@ -626,7 +627,7 @@ async function transfer(
   metalink: string,
   filePath: string,
   job: Job,
-  lookForFaster?: (gid: string) => Promise<void>
+  lookForFaster?: (gid: string, ended: AbortSignal) => Promise<void>
 ): Promise<boolean> {
   // Without a control file, aria2 has to read what is there to know what's
   // missing. That is the case for partial files older versions left behind.
@@ -635,29 +636,34 @@ async function transfer(
   const gid = await addTransfer(metalink, dirname(filePath), checkExisting);
   const { signal } = job.abort;
 
+  const ended = new AbortController();
   let nextCheck = Date.now() + timing.mirrorCheckMs;
   let status: TransferStatus;
-  do {
-    await sleep(POLL_INTERVAL_MS, undefined, { signal }).catch(() => {});
-    if (signal.aborted || job.next) {
-      await removeTransfer(gid);
-      return false;
-    }
+  try {
+    do {
+      await sleep(POLL_INTERVAL_MS, undefined, { signal }).catch(() => {});
+      if (signal.aborted || job.next) {
+        await removeTransfer(gid);
+        return false;
+      }
 
-    status = await getTransfer(gid);
-    if (status.isChecking) {
-      job.bytesChecked = status.bytesDone;
-    } else {
-      job.bytesChecked = null;
-      job.bytesDone = status.bytesDone;
-    }
-    job.bytesPerSecond = status.bytesPerSecond;
+      status = await getTransfer(gid);
+      if (status.isChecking) {
+        job.bytesChecked = status.bytesDone;
+      } else {
+        job.bytesChecked = null;
+        job.bytesDone = status.bytesDone;
+      }
+      job.bytesPerSecond = status.bytesPerSecond;
 
-    if (lookForFaster && !status.isChecking && Date.now() >= nextCheck) {
-      nextCheck = Date.now() + timing.mirrorCheckMs;
-      lookForFaster(gid).catch(() => {}); // The transfer just ended
-    }
-  } while (status.state === "active" || status.state === "waiting");
+      if (lookForFaster && !status.isChecking && Date.now() >= nextCheck) {
+        nextCheck = Date.now() + timing.mirrorCheckMs;
+        lookForFaster(gid, ended.signal).catch(() => {}); // The transfer just ended
+      }
+    } while (status.state === "active" || status.state === "waiting");
+  } finally {
+    ended.abort();
+  }
 
   await forgetTransfer(gid);
   if (status.state !== "complete") throw status.error;
