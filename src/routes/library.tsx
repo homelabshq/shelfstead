@@ -26,9 +26,9 @@ import { getKiwixBookName, getKiwixUrl } from "../services/kiwix-url.js";
 const app = new Hono();
 
 const MODE_LABELS: Record<AutoUpdateMode, string> = {
-  off: "Off",
-  keep: "On, keep old version",
-  replace: "On, delete old version",
+  off: "No",
+  keep: "Yes, and keep the old version",
+  replace: "Yes, and delete the old version",
 };
 
 function ZimItem({
@@ -76,10 +76,9 @@ function ZimItem({
           {release && <span>{formatMonth(release)}</span>}
           {book && isLinkedBook(book) && <span>From {book.publisher}</span>}
         </div>
-        {book && <p class="small muted file-name">{zim.fileName}</p>}
         {canUpdate && (
           <label class="small inline auto-update">
-            Automatic updates
+            Update automatically
             <select
               id={`mode-${zim.id}`}
               name="mode"
@@ -93,6 +92,12 @@ function ZimItem({
               ))}
             </select>
           </label>
+        )}
+        {book && (
+          <details class="small file-details">
+            <summary class="muted">File name</summary>
+            <p class="file-name">{zim.fileName}</p>
+          </details>
         )}
       </div>
       <div class="actions row">
@@ -124,7 +129,7 @@ function ZimItem({
           class="button danger"
           aria-label={`Delete ${title}`}
           hx-delete={`/library/${zim.id}`}
-          hx-confirm={`Delete ${zim.fileName}? You would have to download it again to read it.`}
+          hx-confirm={`Delete ${[title, variant?.toLowerCase(), release && formatMonth(release)].filter(Boolean).join(", ")}? You would have to download it again to read it.`}
           data-confirm-label="Delete"
         >
           <Icon name="trash" />
@@ -151,8 +156,9 @@ function LibraryView({ host }: { host: string | undefined }) {
         <div>
           <h1>My library</h1>
           <p>
-            {zims.length === 1 ? "1 file" : `${zims.length} files`},{" "}
-            {formatBytes(totalSize)} in {getSetting("downloadFolder")}
+            {zims.length > 0
+              ? `${zims.length === 1 ? "1 book" : `${zims.length} books`}, ${formatBytes(totalSize)}`
+              : "Everything you have downloaded, ready to read without internet"}
             {updateCount > 0 &&
               `. ${updateCount} ${updateCount === 1 ? "has an update" : "have updates"}.`}
           </p>
@@ -163,10 +169,10 @@ function LibraryView({ host }: { host: string | undefined }) {
             class="button"
             hx-post="/library/scan"
             hx-disabled-elt="this"
-            title="Look for files you added or removed yourself"
+            title={`Looks for files you added to or removed from ${getSetting("downloadFolder")} yourself`}
           >
             <Icon name="refresh" />
-            Rescan folder
+            Look for new files
           </button>
           <a
             class="button"
@@ -175,7 +181,7 @@ function LibraryView({ host }: { host: string | undefined }) {
             rel="noopener noreferrer"
           >
             <Icon name="external" />
-            Open Kiwix
+            Open all in the reader
           </a>
         </div>
       </div>
@@ -184,8 +190,8 @@ function LibraryView({ host }: { host: string | undefined }) {
         <div class="empty">
           <h2>Your library is empty</h2>
           <p>
-            Finished downloads show up here. If you copied ZIM files to the
-            folder yourself, rescan it.
+            Books show up here when their download is finished. If you copied
+            files to the folder yourself, click Look for new files.
           </p>
           <div class="buttons">
             <a class="button primary" href="/browse">

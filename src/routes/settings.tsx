@@ -31,8 +31,8 @@ function CatalogStatus() {
   const { totalBooks, lastSync } = getCatalogStats();
   return (
     <p id="catalog-status">
-      {totalBooks.toLocaleString("en")} files available.{" "}
-      {lastSync ? `Last synced ${formatDateTime(lastSync)}.` : "Never synced."}
+      {totalBooks.toLocaleString("en")} books and versions to choose from.{" "}
+      {lastSync ? `Last checked ${formatDateTime(lastSync)}.` : "Not checked yet."}
     </p>
   );
 }
@@ -87,16 +87,6 @@ async function SettingsPage({
             <h2>Downloads</h2>
 
             <div class="field">
-              <label for="downloadFolder">Folder</label>
-              <input
-                type="text"
-                id="downloadFolder"
-                name="downloadFolder"
-                value={settings.downloadFolder}
-              />
-            </div>
-
-            <div class="field">
               <label for="maxConcurrentDownloads">Downloads at a time</label>
               <input
                 type="number"
@@ -106,7 +96,7 @@ async function SettingsPage({
                 name="maxConcurrentDownloads"
                 value={settings.maxConcurrentDownloads}
               />
-              <span class="hint">Further downloads wait in the queue.</span>
+              <span class="hint">Others wait until one is finished.</span>
             </div>
 
             <div class="field">
@@ -118,12 +108,14 @@ async function SettingsPage({
                   step="0.1"
                   id="speedLimit"
                   name="speedLimit"
-                  value={settings.speedLimit}
+                  value={Number(settings.speedLimit) > 0 ? settings.speedLimit : ""}
+                  placeholder="None"
                 />
                 MB/s
               </div>
               <span class="hint">
-                For all downloads together. 0 means no limit.
+                Keeps some of your internet connection free for others. Leave
+                empty for full speed.
               </span>
             </div>
 
@@ -145,35 +137,16 @@ async function SettingsPage({
                 />
               </div>
               <span class="hint">
-                Leave both empty to download at any time. The server's time is
-                now {new Date().toTimeString().slice(0, 5)}.
+                For example only at night. Leave both empty to download at any
+                time. The server's clock says {new Date().toTimeString().slice(0, 5)}.
               </span>
             </div>
           </section>
 
           <section class="section">
-            <h2>Reading</h2>
+            <h2>Messages on your phone</h2>
             <div class="field">
-              <label for="kiwixServeUrl">Address of Kiwix</label>
-              <input
-                type="text"
-                id="kiwixServeUrl"
-                name="kiwixServeUrl"
-                value={settings.kiwixServeUrl}
-                placeholder="Automatic"
-              />
-              <span class="hint">
-                Leave empty to use the address you open this app with. Only
-                needed if kiwix-serve has its own address, e.g.
-                https://kiwix.example.com.
-              </span>
-            </div>
-          </section>
-
-          <section class="section">
-            <h2>Notifications</h2>
-            <div class="field">
-              <label for="notifyUrl">Address of an ntfy topic</label>
+              <label for="notifyUrl">Send messages to</label>
               <input
                 type="text"
                 id="notifyUrl"
@@ -182,9 +155,10 @@ async function SettingsPage({
                 placeholder="Off"
               />
               <span class="hint">
-                Tells you when a download finishes or fails, e.g. through
-                https://ntfy.sh/my-secret-topic. See{" "}
-                <a href="https://ntfy.sh">ntfy.sh</a>.
+                Tells you when a download finishes or fails. Install the free app{" "}
+                <a href="https://ntfy.sh">ntfy</a>, subscribe to a name nobody
+                can guess, and enter it here like this:
+                https://ntfy.sh/your-secret-name
               </span>
               {settings.notifyUrl && !error && (
                 <div class="inline">
@@ -204,10 +178,10 @@ async function SettingsPage({
           </section>
 
           <section class="section">
-            <h2>Catalog</h2>
+            <h2>New books and updates</h2>
             <CatalogStatus />
             <div class="field">
-              <label for="schedule">Check for new versions</label>
+              <label for="schedule">Check for them</label>
               <select id="schedule" name="schedule">
                 {Object.entries(SCHEDULES).map(([value, label]) => (
                   <option
@@ -218,13 +192,13 @@ async function SettingsPage({
                   </option>
                 ))}
                 <option value="custom" selected={!isPreset}>
-                  Custom
+                  At another time (for experts)
                 </option>
               </select>
-              <span class="hint">Also starts automatic updates.</span>
+              <span class="hint">Also updates the books you have chosen in your library.</span>
             </div>
             <div class="field custom-schedule">
-              <label for="catalogSyncInterval">Cron expression</label>
+              <label for="catalogSyncInterval">Time as a cron expression</label>
               <input
                 type="text"
                 id="catalogSyncInterval"
@@ -236,7 +210,7 @@ async function SettingsPage({
               </span>
             </div>
             <div class="field">
-              <span class="label">Get the latest catalog</span>
+              <span class="label">Check right away</span>
               <div class="inline">
                 <button
                   type="button"
@@ -252,6 +226,38 @@ async function SettingsPage({
               </div>
             </div>
           </section>
+
+          <details class="section advanced" open={error !== undefined}>
+            <summary>
+              <h2>Advanced</h2>
+              <span class="muted">You can usually leave these as they are.</span>
+            </summary>
+            <div class="field">
+              <label for="downloadFolder">Folder for downloads</label>
+              <input
+                type="text"
+                id="downloadFolder"
+                name="downloadFolder"
+                value={settings.downloadFolder}
+              />
+              <span class="hint">Files you already have are not moved.</span>
+            </div>
+            <div class="field">
+              <label for="kiwixServeUrl">Address of Kiwix</label>
+              <input
+                type="text"
+                id="kiwixServeUrl"
+                name="kiwixServeUrl"
+                value={settings.kiwixServeUrl}
+                placeholder="Automatic"
+              />
+              <span class="hint">
+                Leave empty to use the address you open this app with. Only
+                needed if kiwix-serve has its own address, e.g.
+                https://kiwix.example.com.
+              </span>
+            </div>
+          </details>
 
           <div class="save-bar">
             <button class="button primary">Save settings</button>
@@ -280,12 +286,12 @@ async function validate(settings: AppSettings): Promise<string | null> {
     kiwixServeUrl &&
     (!/^https?:\/\//.test(kiwixServeUrl) || !URL.canParse(kiwixServeUrl))
   ) {
-    return "The Kiwix-Serve URL has to start with http:// or https://.";
+    return "The address of Kiwix has to start with http:// or https://.";
   }
 
   const parallel = Number(settings.maxConcurrentDownloads);
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 10) {
-    return "Simultaneous downloads has to be a number from 1 to 10.";
+    return "Downloads at a time has to be a number from 1 to 10.";
   }
 
   if (!(Number(settings.speedLimit) >= 0 && Number(settings.speedLimit) <= 10000)) {
@@ -365,7 +371,7 @@ app.post("/sync", async (c) => {
     await refreshCatalog();
     return c.html(
       <>
-        The catalog is up to date.
+        Everything is up to date.
         <div hx-swap-oob="outerHTML:#catalog-status">
           <CatalogStatus />
         </div>

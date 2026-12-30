@@ -46,7 +46,8 @@ src/
     ├── catalog-worker.ts  # Runs the parser off the main thread
     ├── downloader.ts      # Download queue
     ├── aria2.ts           # Runs aria2 and talks to it over RPC
-    ├── mirrors.ts         # Tests which mirrors are fastest
+    ├── mirrors.ts         # Finds mirrors and tests which are fastest
+    ├── temporary-error.ts # Errors after which downloads are tried again
     ├── download-hours.ts  # When downloads may run
     ├── auto-update.ts     # Automatic updates per book
     ├── notify.ts          # ntfy notifications
@@ -71,7 +72,7 @@ src/
 
 2. **Service Layer**: Business logic lives in `src/services/`, keeping route handlers thin.
 
-3. **Downloads**: A queue in `downloader.ts` hands files to one aria2 process, which writes to `<name>.zim.part` (progress in `.part.aria2`) and verifies checksums; the file is renamed when complete. The file size says nothing about progress because pieces arrive out of order. Pause keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start. Before large downloads and every few minutes during them, `mirrors.ts` tests the mirrors, and aria2 only gets the fast ones. If those fail, it gets all of them.
+3. **Downloads**: A queue in `downloader.ts` hands files to one aria2 process, which writes to `<name>.zim.part` (progress in `.part.aria2`) and verifies checksums; the file is renamed when complete. The file size says nothing about progress because pieces arrive out of order. Pause keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start. Before large downloads and every few minutes during them, `mirrors.ts` tests the mirrors, and aria2 only gets the fast ones. If those fail, it gets all of them. More mirrors than Kiwix names in the meta4 file are read from its torrent file; BitTorrent itself is not used. After a `TemporaryError`, a download goes back into the queue with a `retryAt` time.
 
 4. **Routes as Sub-Apps**: Each route file exports a Hono app mounted on the main server.
 
@@ -96,11 +97,12 @@ src/
 
 ## Database Schema
 
-Six tables defined in `src/db/schema.ts`:
+Seven tables defined in `src/db/schema.ts`:
 
 - **settings** - Key-value store for app configuration
 - **catalog_books** - Cached Kiwix catalog entries (id, title, language, size, url, tags, etc.)
 - **downloads** - Download queue with status, progress, file path
+- **mirror_speeds** - Results of the last speed test per host
 - **auto_updates** - Books (by series) with automatic updates
 - **websites** - Websites Zimit is working on
 - **local_zims** - Discovered local ZIM files with update tracking
@@ -121,6 +123,7 @@ Six tables defined in `src/db/schema.ts`:
 - **ES Modules**: All imports use ESM syntax
 - **Tests**: `node:test` files in `test/`; import `./setup.js` first so they use a temporary database
 - **Frontend**: HTMX is vendored in `public/scripts`; `app.js` holds the few lines of our own. Elements that are replaced while they can have the focus need an `id`, so it can move to their replacement
+- **Wording**: The interface is for people who are not technical. Write "server" or "source" instead of "mirror", "file" or "book" instead of "ZIM file", and put expert settings under Advanced
 
 ## External Integrations
 

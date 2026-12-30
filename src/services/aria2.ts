@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "child_process";
 import { randomBytes } from "crypto";
 import { createServer, type AddressInfo } from "net";
 import { getSetting } from "./settings.js";
+import { TemporaryError } from "./temporary-error.js";
 
 const ARGS = [
   "--no-conf",
@@ -87,7 +88,7 @@ async function launch(): Promise<Daemon> {
       }),
       signal: AbortSignal.timeout(30_000),
     }).catch((err: Error) => {
-      throw new Error(failure ?? `aria2 does not respond: ${err.message}`);
+      throw new TemporaryError(failure ?? `aria2 does not respond: ${err.message}`);
     });
     const { result, error } = (await response.json()) as {
       result: T;
@@ -125,7 +126,23 @@ export interface TransferStatus {
   bytesPerSecond: number;
   /** Comparing the file with its checksum, bytesDone tells how far */
   isChecking: boolean;
-  error: string;
+  error: Error;
+}
+
+// Codes from the manual of aria2
+const CHECKSUM_ERROR = 32;
+/** The servers have another file, or something is wrong with the disk */
+const LASTING_ERRORS = [8, 9, 13, 14, 15, 16, 17, 18, CHECKSUM_ERROR];
+
+function describeError(code: number, message: string): Error {
+  const text = /^(No URI available|Invalid checksum)/.test(message)
+    ? "No server could provide an intact copy of the file. Try again later."
+    : message || `aria2 error ${code}`;
+  // Without checksums per piece, trying again would download everything again
+  const isLasting =
+    LASTING_ERRORS.includes(code) || message.startsWith("Invalid checksum");
+  // The rest includes damaged pieces, as aria2 reports these like lost connections
+  return isLasting ? new Error(text) : new TemporaryError(text);
 }
 
 /** Start the download a metalink document describes. Returns its aria2 id. */
@@ -158,11 +175,7 @@ export async function getTransfer(gid: string): Promise<TransferStatus> {
     bytesDone: Number(status.verifiedLength ?? status.completedLength),
     bytesPerSecond: Number(status.downloadSpeed),
     isChecking: status.verifiedLength !== undefined,
-    error:
-      status.errorCode === "32" || // Checksum error
-      /^(No URI available|Invalid checksum)/.test(status.errorMessage)
-      ? "No mirror could provide an intact copy of the file. Try again later."
-      : status.errorMessage || `aria2 error ${status.errorCode}`,
+    error: describeError(Number(status.errorCode), status.errorMessage ?? ""),
   };
 }
 

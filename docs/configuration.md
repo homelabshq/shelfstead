@@ -32,14 +32,14 @@ Click **Save settings** at the bottom after changing something.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Folder | `/app/zim-files` | Folder inside the container. Leave it as it is and use `ZIM_DIR` instead |
 | Downloads at a time | `2` | From 1 to 10. Further downloads wait in the queue |
-| Speed limit | `0` | In MB/s, for all downloads together. 0 means no limit |
+| Speed limit | none | In MB/s, for all downloads together. Leave empty for full speed |
 | Only download between | empty | For example 01:00 and 07:00, or 23:00 and 07:00. Outside these hours, downloads wait and continue later. Leave both empty to download at any time |
-| Address of Kiwix | automatic | Same as `KIWIX_SERVE_URL` |
-| Address of an ntfy topic | off | See [Notifications](notifications.md) |
-| Check for new versions | Every night | When to get the latest catalog, look for updates and start [automatic updates](updating-books.md#automatic-updates). **Custom** takes a [cron expression](https://crontab.guru) |
+| Send messages to | off | See [Notifications](notifications.md) |
+| Check for new books and updates | Every night | When to get the latest list of books, look for updates and start [automatic updates](updating-books.md#automatic-updates). **At another time** takes a [cron expression](https://crontab.guru) |
+| Folder for downloads (Advanced) | `/app/zim-files` | Folder inside the container. Leave it as it is and use `ZIM_DIR` instead |
+| Address of Kiwix (Advanced) | automatic | Same as `KIWIX_SERVE_URL` |
 
-**Check now** gets the latest catalog right away.
+**Check now** gets the latest list right away.
 
 An address of Kiwix saved here is used instead of the one from the `.env` file. The field also shows the address from the `.env` file, and saving the page stores it. If you change `KIWIX_SERVE_URL` later and nothing happens, clear the field and save.

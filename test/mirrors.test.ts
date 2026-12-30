@@ -5,15 +5,24 @@ import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
+import { db, mirrorSpeeds } from "../src/db/index.js";
 import { syncCatalogFromXml } from "../src/services/catalog.js";
 import {
   getDownloadByBookId,
-  mirrorCheck,
+  retestMirrors,
   startDownload,
   stopAllDownloads,
+  timing,
 } from "../src/services/downloader.js";
-import { measureMirrors, pickFastest, shouldSwitch } from "../src/services/mirrors.js";
+import {
+  findFastest,
+  measureMirrors,
+  parseTorrentMirrors,
+  pickFastest,
+  shouldSwitch,
+  withoutSlow,
+} from "../src/services/mirrors.js";
 
 const MB = 1024 * 1024;
 const CONTENT = Buffer.alloc(40 * MB, "zim");
@@ -41,6 +50,14 @@ const server = createServer((req, res) => {
       `<metalink><file name="${name}"><size>${CONTENT.length}</size>` +
         `<hash type="sha-1">${SHA1}</hash>${urls.join("")}</file></metalink>`
     );
+  }
+  if (path.endsWith(".torrent")) {
+    // Only this one knows about mirror c
+    const name = path.replace(".torrent", "");
+    if (!name.startsWith("torrent")) return res.writeHead(404).end();
+    const urls = [address("c", name, "127.0.0.2"), "ftp://x/y", address("c", "other.zim")];
+    const list = urls.map((url) => `${url.length}:${url}`).join("");
+    return res.end(`d4:infod6:pieces3:\0\xffee8:url-listl${list}ee`);
   }
   const mirror = path.split("/")[0];
   if (mirror === "missing") return res.writeHead(404).end();
@@ -92,7 +109,7 @@ before(async () => {
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   syncCatalogFromXml(
     catalogXml(
-      ["picks", "breaks", "switches"].map((id) => ({
+      ["picks", "breaks", "switches", "torrent", "retest"].map((id) => ({
         id,
         file: `${id}_2026-01.zim`,
         baseUrl,
@@ -100,6 +117,9 @@ before(async () => {
       }))
     )
   );
+});
+beforeEach(() => {
+  db.delete(mirrorSpeeds).run(); // Or else tests would know them from earlier ones
 });
 after(async () => {
   await stopAllDownloads();
@@ -154,8 +174,57 @@ test("uses the slower mirror if the fast one breaks", async () => {
   assert.ok(sent["a/breaks_2026-01.zim"] >= CONTENT.length);
 });
 
+test("remembers how fast mirrors were", async () => {
+  Object.assign(speeds, { a: 100_000, b: 0 });
+  const [a, b, unknown] = [address("a"), address("b", "x.zim", "localhost"), "http://new/x.zim"];
+  const find = (force: boolean) =>
+    findFastest([a, b], CONTENT.length, new AbortController().signal, force);
+  assert.deepEqual(withoutSlow([a, b]), [a, b], "nothing known yet");
+  assert.deepEqual(await find(false), [b]);
+
+  const before = sent["b/x.zim"];
+  assert.deepEqual(await find(false), [b]);
+  assert.equal(sent["b/x.zim"], before, "not tested again");
+  assert.deepEqual(withoutSlow([a, b, unknown]), [b, unknown]);
+
+  Object.assign(speeds, { a: 0, b: 100_000 });
+  assert.deepEqual(await find(true), [a], "unless asked to");
+});
+
+test("finds more mirrors in the torrent file", async () => {
+  assert.deepEqual(parseTorrentMirrors(Buffer.from("d4:infodee")), []);
+  assert.deepEqual(parseTorrentMirrors(Buffer.from("8:url-listl3:a:b2:cdee")), ["a:b", "cd"]);
+  assert.deepEqual(parseTorrentMirrors(Buffer.from("8:url-listl99999")), []);
+
+  Object.assign(speeds, { a: 100_000, b: 100_000, c: 0 });
+  await startDownload("torrent");
+  await finished("torrent");
+  assert.ok(sent["c/torrent_2026-01.zim"] >= CONTENT.length);
+  assert.equal(sent["c/other.zim"], undefined, "another file");
+});
+
+test("looks for a faster mirror when asked to", async () => {
+  Object.assign(speeds, { a: 2 * MB, b: 100_000 });
+  await startDownload("retest");
+  const { id } = getDownloadByBookId("retest")!;
+  const isUsing = async (host: string) => {
+    for (let i = 0; i < 750; i++) {
+      const { mirrors, canTestMirrors } = getDownloadByBookId("retest")!;
+      if (canTestMirrors && mirrors.join() === host) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`Timed out waiting for ${host}`);
+  };
+  await isUsing("127.0.0.1");
+  Object.assign(speeds, { a: 50_000, b: 4 * MB });
+  retestMirrors(id);
+  await isUsing("localhost");
+  speeds.b = 0;
+  await finished("retest");
+});
+
 test("switches to another mirror when the used one becomes slow", async () => {
-  mirrorCheck.intervalMs = 1000;
+  timing.mirrorCheckMs = 1000;
   Object.assign(speeds, { a: 4 * MB, b: 100_000 });
   await startDownload("switches");
   // The first test is over as soon as b's is out of time

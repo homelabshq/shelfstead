@@ -18,6 +18,8 @@ import {
   cancelDownload,
   deleteDownload,
   getDownloadByBookId,
+  getDownloads,
+  moveToFront,
   parseMeta4,
   pauseDownload,
   processQueue,
@@ -25,6 +27,7 @@ import {
   resumeInterruptedDownloads,
   startDownload,
   stopAllDownloads,
+  timing,
 } from "../src/services/downloader.js";
 import { getLocalLibrary, scanLibrary } from "../src/services/library.js";
 
@@ -38,6 +41,9 @@ const PIECES = [0, 1, 2]
   .join("");
 
 const rangeRequests: string[] = [];
+let isKiwixDown = false;
+/** Files in the order their downloads started */
+const startOrder: string[] = [];
 
 /**
  * Serves <name>.zim.meta4 and the files. "slow" files trickle until resumed. The
@@ -51,7 +57,9 @@ const server = createServer((req, res) => {
 
   if (path.endsWith(".meta4")) {
     const name = path.replace(".meta4", "");
+    startOrder.push(name);
     const size = name.startsWith("wrongsize") ? CONTENT.length + 5 : CONTENT.length;
+    if (name.startsWith("flaky") && isKiwixDown) return res.writeHead(503).end();
     if (name.startsWith("gone")) return res.writeHead(404).end();
     return res.end(
       `<metalink><file name="${name}"><size>${size}</size>` +
@@ -105,7 +113,7 @@ before(async () => {
   await mkdir(zimFolder, { recursive: true });
   syncCatalogFromXml(
     catalogXml(
-      ["fast", "slow1", "slow2", "slow3", "third", "gone", "wrongsize", "legacy", "damaged", "hopeless", "huge", "auto"].map(
+      ["fast", "slow1", "slow2", "slow3", "third", "gone", "wrongsize", "legacy", "damaged", "hopeless", "huge", "auto", "flaky", "slow4", "slow5", "last1", "last2"].map(
         (id) => ({
           id,
           file: `${id}_2026-01.zim`,
@@ -167,11 +175,63 @@ test("runs two downloads at a time; cancel frees a slot and removes the partial"
 
 test("reports why a download failed", async () => {
   await startDownload("gone");
+  await until(() => status("gone") === "failed", "failure without another try");
+  const waits = timing.retryMs;
+  timing.retryMs = [];
   await startDownload("wrongsize");
-  await until(() => status("gone") === "failed" && status("wrongsize") === "failed", "failures");
+  await until(() => status("wrongsize") === "failed", "failure");
+  timing.retryMs = waits;
   assert.match(getDownloadByBookId("gone")!.error!, /no longer offers/);
-  assert.match(getDownloadByBookId("wrongsize")!.error!, /No mirror/);
+  assert.match(getDownloadByBookId("wrongsize")!.error!, /No server/);
   await assert.rejects(startDownload("huge"), /Not enough disk space/);
+});
+
+test("tries again by itself after a problem that may go away", async () => {
+  const waits = timing.retryMs;
+  timing.retryMs = [60_000, 60_000];
+  isKiwixDown = true;
+  await startDownload("flaky");
+  await until(() => getDownloadByBookId("flaky")?.retryAt, "wait");
+  assert.equal(status("flaky"), "queued");
+  assert.match(getDownloadByBookId("flaky")!.error!, /503/);
+  processQueue();
+  assert.equal(status("flaky"), "queued", "not before it is time");
+
+  // The second try fails as well, the third one is the last
+  await resumeDownload(getDownloadByBookId("flaky")!.id);
+  await until(() => getDownloadByBookId("flaky")?.retryAt, "wait");
+
+  isKiwixDown = false;
+  await resumeDownload(getDownloadByBookId("flaky")!.id);
+  await until(() => status("flaky") === "completed", "next try");
+  assert.equal(getDownloadByBookId("flaky")!.error, null);
+
+  isKiwixDown = true;
+  timing.retryMs = [0];
+  await rm(file("flaky"));
+  await startDownload("flaky");
+  for (let i = 0; i < 100 && status("flaky") !== "failed"; i++) {
+    processQueue(); // Otherwise done every minute
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(status("flaky"), "failed", "gives up in the end");
+  assert.equal(getDownloadByBookId("flaky")!.retryAt, null);
+  timing.retryMs = waits;
+});
+
+test("a queued download can be moved to the front", async () => {
+  for (const id of ["slow4", "slow5", "last1", "last2"]) await startDownload(id);
+  await until(() => partSize("slow4") > 0 && partSize("slow5") > 0, "both running");
+  moveToFront(getDownloadByBookId("last2")!.id);
+  await cancelDownload(getDownloadByBookId("slow4")!.id);
+  await until(() => status("last2") === "completed", "the one in front");
+  await until(() => status("last1") === "completed", "the other one");
+  const done = getDownloads().filter((d) => /^last/.test(d.bookId!));
+  assert.ok(done.every((d) => d.status === "completed"));
+  assert.ok(
+    startOrder.indexOf("last2_2026-01.zim") < startOrder.indexOf("last1_2026-01.zim")
+  );
+  await cancelDownload(getDownloadByBookId("slow5")!.id);
 });
 
 test("continues interrupted downloads, including ones from older versions", async () => {
@@ -196,13 +256,16 @@ test("continues interrupted downloads, including ones from older versions", asyn
 });
 
 test("replaces damaged data and never accepts it", async () => {
+  const waits = timing.retryMs;
+  timing.retryMs = [];
   await startDownload("damaged");
   await startDownload("hopeless");
   await until(() => status("damaged") === "completed", "repaired download");
   assert.deepEqual(await readFile(file("damaged")), CONTENT);
   await until(() => status("hopeless") === "failed", "rejected download");
-  assert.match(getDownloadByBookId("hopeless")!.error!, /No mirror/);
+  assert.match(getDownloadByBookId("hopeless")!.error!, /No server/);
   assert.equal(existsSync(file("hopeless")), false);
+  timing.retryMs = waits;
 });
 
 test("updates automatically, replaces the old version and notifies", async () => {

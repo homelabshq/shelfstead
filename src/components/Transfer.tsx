@@ -3,8 +3,15 @@ import { formatBytes } from "../services/disk.js";
 import { formatDuration } from "./format.js";
 
 function activity(download: DownloadView): string {
-  if (download.status === "queued") return "Waiting to start";
+  if (download.status === "queued") {
+    const wait = (download.retryAt?.getTime() ?? 0) - Date.now();
+    if (!download.retryAt) return "Waiting to start";
+    return wait > 0
+      ? `Interrupted, trying again in ${formatDuration(wait / 1000)}`
+      : "Trying again soon";
+  }
   if (download.status === "paused") return "Paused";
+  if (download.isTestingMirrors) return "Looking for the fastest source";
   if (download.isChecking) return "Checking the file";
   return download.bytesPerSecond === null ? "Connecting" : "Downloading";
 }
@@ -50,6 +57,9 @@ export function Transfer({
           <span>{amount}</span>
         )}
       </div>
+      {detailed && download.mirrors.length > 0 && !download.isTestingMirrors && (
+        <div class="muted mirrors">From {download.mirrors.join(", ")}</div>
+      )}
     </div>
   );
 }
