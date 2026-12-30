@@ -5,7 +5,7 @@ import {
   type Download,
   type NewDownload,
 } from "../db/index.js";
-import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, lte, max, ne, or } from "drizzle-orm";
 import { existsSync, renameSync, statSync } from "fs";
 import { link, rename, rm, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
@@ -28,18 +28,28 @@ import {
   type TransferStatus,
 } from "./aria2.js";
 import {
-  hasChoice,
-  measureMirrors,
-  pickFastest,
-  shouldSwitch,
+  findFaster,
+  findFastest,
+  getTorrentMirrors,
+  hostName,
+  isWorthTesting,
+  withoutSlow,
 } from "./mirrors.js";
+import { TemporaryError } from "./temporary-error.js";
 import { isDownloadTime } from "./download-hours.js";
 import { notify } from "./notify.js";
 
 const POLL_INTERVAL_MS = 500;
 
-/** How often running downloads look for faster mirrors; tests shorten it */
-export const mirrorCheck = { intervalMs: 5 * 60_000 };
+const MINUTE = 60_000;
+
+/** The tests of the app shorten these */
+export const timing = {
+  /** How often running downloads look for faster mirrors */
+  mirrorCheckMs: 5 * MINUTE,
+  /** Waits before a failed download is tried again, until it is given up */
+  retryMs: [1, 5, 15, 60, 180].map((minutes) => minutes * MINUTE),
+};
 
 export const CANCELLED = "Cancelled by user";
 
@@ -52,6 +62,14 @@ interface Job {
   bytesPerSecond: number;
   /** Set while the complete file is being checked: how far that is */
   bytesChecked: number | null;
+  /** Host names of the mirrors in use */
+  mirrors: string[];
+  /** Finding out which mirrors are fast */
+  isTesting: boolean;
+  /** Whether there are other mirrors to test */
+  canTest: boolean;
+  /** Stops the transfer to continue with these mirrors, or to test all first */
+  next: string[] | "test" | null;
 }
 
 // Downloads this process is working on, by download id
@@ -80,8 +98,12 @@ export interface DownloadInfo {
   size: number | null;
   /** Metalink document for aria2, which saves to the partial file name */
   metalink: string;
+  /** Addresses in that document */
+  urls: string[];
   /** Addresses to choose the fastest from */
   mirrors: string[];
+  /** Torrent file that lists more of them */
+  torrent: string | null;
   /** The same document, but with these addresses */
   metalinkFor: (urls: string[]) => string;
   /** Whether aria2 can tell if the file is intact */
@@ -122,6 +144,8 @@ function createDownloadInfo(parts: MetalinkParts): DownloadInfo {
     fileName,
     size,
     metalink: metalinkFor(urls),
+    urls,
+    torrent: null,
     mirrors: parts.mirrors ?? urls,
     metalinkFor,
     hasChecksum: hashes.length > 0,
@@ -189,18 +213,26 @@ export function parseMeta4(xml: string): DownloadInfo {
 }
 
 async function fetchMeta4(url: string): Promise<DownloadInfo> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) }).catch(
+    (err: Error) => {
+      const cause = (err.cause as Error | undefined)?.message || err.message;
+      throw new TemporaryError(`Kiwix can't be reached: ${cause}`);
+    }
+  );
   if (response.status === 404) {
     throw new Error(
       "Kiwix no longer offers this release. Sync the catalog and download the current one."
     );
   }
   if (!response.ok) {
-    throw new Error(
+    throw new TemporaryError(
       `Failed to fetch download info: ${response.status} ${response.statusText}`
     );
   }
-  return parseMeta4(await response.text());
+  return {
+    ...parseMeta4(await response.text()),
+    torrent: url.replace(/\.meta4$/, ".torrent"),
+  };
 }
 
 /** Find out how to download the file behind a catalog entry or a link */
@@ -258,6 +290,10 @@ export async function startDownload(bookId: string): Promise<void> {
   // Nothing below awaits, so two simultaneous requests can't both queue the book
   const existing = getDownloadByBookId(bookId);
   if (existing?.status === "queued" || existing?.status === "downloading") {
+    if (existing.retryAt) {
+      updateDownload(existing.id, { retryAt: null });
+      processQueue();
+    }
     return;
   }
 
@@ -285,6 +321,9 @@ export async function startDownload(bookId: string): Promise<void> {
     startedAt: new Date(),
     completedAt: null,
     error: null,
+    priority: 0,
+    attempts: 0,
+    retryAt: null,
   };
   if (existing) {
     updateDownload(existing.id, values);
@@ -316,8 +355,13 @@ export function processQueue(): void {
   const queued = db
     .select()
     .from(downloads)
-    .where(eq(downloads.status, "queued"))
-    .orderBy(asc(downloads.startedAt), asc(downloads.id))
+    .where(
+      and(
+        eq(downloads.status, "queued"),
+        or(isNull(downloads.retryAt), lte(downloads.retryAt, new Date()))
+      )
+    )
+    .orderBy(desc(downloads.priority), asc(downloads.startedAt), asc(downloads.id))
     .all();
 
   for (const download of queued) {
@@ -332,27 +376,45 @@ export function processQueue(): void {
       bytesDone: 0,
       bytesPerSecond: 0,
       bytesChecked: null,
+      mirrors: [],
+      isTesting: false,
+      canTest: false,
+      next: null,
     };
     activeJobs.set(download.id, job);
-    updateDownload(download.id, { status: "downloading" });
+    updateDownload(download.id, { status: "downloading", error: null, retryAt: null });
 
     job.finished = runDownload(download, job)
       .catch((err: Error) => {
-        if (job.abort.signal.aborted) return;
-        console.error(`Download ${download.id} failed:`, err.message);
-        updateDownload(download.id, {
-          status: "failed",
-          error: err.message,
-          bytesDownloaded: getBytesDone(getDownload(download.id) ?? download),
-        });
-        const title = getBookById(download.bookId ?? "")?.title ?? "Unknown Book";
-        notify("Download failed", `${title}: ${err.message}`);
+        if (!job.abort.signal.aborted) handleFailure(download, err);
       })
       .finally(() => {
         activeJobs.delete(download.id);
         processQueue();
       });
   }
+}
+
+/** Try a download again later if that can help, or else give it up */
+function handleFailure(download: Download, err: Error): void {
+  console.error(`Download ${download.id} failed:`, err.message);
+  const bytesDownloaded = getBytesDone(getDownload(download.id) ?? download);
+  // Only count failures in a row: large files can take days
+  const hasProgress = bytesDownloaded > (download.bytesDownloaded ?? 0);
+  const attempts = hasProgress ? 0 : download.attempts;
+  const wait = err instanceof TemporaryError ? timing.retryMs[attempts] : undefined;
+
+  updateDownload(download.id, {
+    status: wait === undefined ? "failed" : "queued",
+    error: err.message,
+    bytesDownloaded,
+    attempts: attempts + 1,
+    retryAt: wait === undefined ? null : new Date(Date.now() + wait),
+  });
+  if (wait !== undefined) return;
+
+  const title = getBookById(download.bookId ?? "")?.title ?? "Unknown Book";
+  notify("Download failed", `${title}: ${err.message}`);
 }
 
 type CompletedListener = (fileName: string) => Promise<void>;
@@ -491,60 +553,81 @@ async function moveWithoutReplacing(from: string, to: string): Promise<void> {
   await rm(from);
 }
 
-const hostNames = (urls: string[]) =>
-  urls.map((url) => new URL(url).hostname).join(", ");
-
 /** Download a file from the mirrors that are fastest at the moment */
 async function transferFromFastest(
   info: DownloadInfo,
   filePath: string,
   job: Job
 ): Promise<void> {
-  const { size, mirrors } = info;
+  const { fileName, torrent } = info;
+  const size = info.size ?? 0;
   const { signal } = job.abort;
+  const isLarge = isWorthTesting(size);
 
-  if (size && hasChoice(mirrors, size)) {
-    let used = pickFastest(await measureMirrors(mirrors, size, signal));
-
-    const findFaster = async (gid: string): Promise<string[] | null> => {
-      // The tests would exceed the limit, and it may be what slows us down
-      if (Number(getSetting("speedLimit")) > 0) return null;
-      // Some servers refuse further connections, so don't test the used ones
-      const others = mirrors.filter((url) => !used.includes(url));
-      const speeds = await measureMirrors(others, size, signal);
-      const current = await getMirrorSpeeds(gid);
-      for (const url of used) speeds.set(url, current.get(url) ?? 0);
-      return shouldSwitch(used, speeds) ? pickFastest(speeds) : null;
-    };
-
-    while (used.length > 0 && !signal.aborted) {
-      console.log(`Using ${hostNames(used)} for ${info.fileName}`);
-      try {
-        const metalink = info.metalinkFor(used);
-        const faster = await transfer(metalink, filePath, job, findFaster);
-        if (!faster) return;
-        used = faster;
-      } catch (err) {
-        console.warn(`Trying all mirrors: ${(err as Error).message}`);
-        break;
-      }
-    }
-    if (signal.aborted) return;
+  let { mirrors } = info;
+  if (isLarge && torrent) {
+    mirrors = [
+      ...new Set([...mirrors, ...(await getTorrentMirrors(torrent, fileName, signal))]),
+    ];
   }
+  job.canTest = isLarge && mirrors.length > 1;
 
+  const testMirrors = async (forceTest: boolean): Promise<string[]> => {
+    job.isTesting = true;
+    job.bytesPerSecond = 0;
+    const fastest = await findFastest(mirrors, size, signal, forceTest);
+    job.isTesting = false;
+    return fastest;
+  };
+  let used = job.canTest ? await testMirrors(false) : withoutSlow(mirrors);
+
+  const lookForFaster = async (gid: string): Promise<void> => {
+    // The tests would exceed the limit, and it may be what slows us down
+    if (!job.canTest || Number(getSetting("speedLimit")) > 0) return;
+    job.next ??= await findFaster(used, mirrors, size, signal, () =>
+      getMirrorSpeeds(gid)
+    );
+  };
+
+  while (used.length > 0 && !signal.aborted) {
+    job.mirrors = used.map(hostName);
+    console.log(`Using ${job.mirrors.join(", ")} for ${fileName}`);
+    try {
+      const isComplete = await transfer(
+        info.metalinkFor(used),
+        filePath,
+        job,
+        lookForFaster
+      );
+      if (isComplete) return;
+    } catch (err) {
+      if (signal.aborted) return;
+      console.warn(`Trying all mirrors: ${(err as Error).message}`);
+      break;
+    }
+    const { next } = job;
+    job.next = null;
+    if (next === "test") used = await testMirrors(true);
+    else if (next) used = next;
+  }
+  if (signal.aborted) return;
+
+  job.canTest = false;
+  job.next = null;
+  job.mirrors = info.urls.map(hostName);
   await transfer(info.metalink, filePath, job);
 }
 
 /**
- * Have aria2 download a file. Returns when it is complete or the job aborted,
- * or stops early and returns the faster mirrors to continue with.
+ * Have aria2 download a file. Returns whether it is complete, which it isn't if
+ * the job was aborted or is to continue with other mirrors.
  */
 async function transfer(
   metalink: string,
   filePath: string,
   job: Job,
-  findFaster?: (gid: string) => Promise<string[] | null>
-): Promise<string[] | null> {
+  lookForFaster?: (gid: string) => Promise<void>
+): Promise<boolean> {
   // Without a control file, aria2 has to read what is there to know what's
   // missing. That is the case for partial files older versions left behind.
   const checkExisting =
@@ -552,14 +635,13 @@ async function transfer(
   const gid = await addTransfer(metalink, dirname(filePath), checkExisting);
   const { signal } = job.abort;
 
-  let faster: string[] | null = null;
-  let nextCheck = Date.now() + mirrorCheck.intervalMs;
+  let nextCheck = Date.now() + timing.mirrorCheckMs;
   let status: TransferStatus;
   do {
     await sleep(POLL_INTERVAL_MS, undefined, { signal }).catch(() => {});
-    if (signal.aborted || faster) {
+    if (signal.aborted || job.next) {
       await removeTransfer(gid);
-      return faster;
+      return false;
     }
 
     status = await getTransfer(gid);
@@ -571,17 +653,34 @@ async function transfer(
     }
     job.bytesPerSecond = status.bytesPerSecond;
 
-    if (findFaster && !status.isChecking && Date.now() >= nextCheck) {
-      nextCheck = Date.now() + mirrorCheck.intervalMs;
-      void findFaster(gid)
-        .then((mirrors) => (faster = mirrors))
-        .catch(() => {}); // The transfer just ended
+    if (lookForFaster && !status.isChecking && Date.now() >= nextCheck) {
+      nextCheck = Date.now() + timing.mirrorCheckMs;
+      lookForFaster(gid).catch(() => {}); // The transfer just ended
     }
   } while (status.state === "active" || status.state === "waiting");
 
   await forgetTransfer(gid);
-  if (status.state !== "complete") throw new Error(status.error);
-  return null;
+  if (status.state !== "complete") throw status.error;
+  return true;
+}
+
+/** Test the mirrors of a running download again and continue with the fastest */
+export function retestMirrors(id: number): void {
+  const job = activeJobs.get(id);
+  if (job?.canTest && !job.isTesting) job.next = "test";
+}
+
+/** Start a queued download before all other queued ones */
+export function moveToFront(id: number): void {
+  const row = db
+    .select({ highest: max(downloads.priority) })
+    .from(downloads)
+    .where(eq(downloads.status, "queued"))
+    .get();
+  db.update(downloads)
+    .set({ priority: (row?.highest ?? 0) + 1 })
+    .where(and(eq(downloads.id, id), eq(downloads.status, "queued")))
+    .run();
 }
 
 /** Stop working on a download and remember how far it got */
@@ -599,14 +698,14 @@ export function pauseDownload(id: number): void {
   if (download?.status !== "downloading" && download?.status !== "queued") return;
 
   stopJob(id);
-  updateDownload(id, { status: "paused" });
+  updateDownload(id, { status: "paused", error: null, retryAt: null });
 }
 
-/** Continue a paused or failed download */
+/** Continue a paused or failed download, or one that waits for its next try */
 export async function resumeDownload(id: number): Promise<void> {
   const download = getDownload(id);
   if (!download?.bookId) throw new Error("Download not found");
-  if (download.status === "paused" || download.status === "failed") {
+  if (["paused", "failed", "queued"].includes(download.status)) {
     await startDownload(download.bookId);
   }
 }
@@ -636,6 +735,7 @@ export async function cancelDownload(id: number): Promise<void> {
     error: CANCELLED,
     filePath: null,
     bytesDownloaded: 0,
+    retryAt: null,
   });
   await discardPartial(download);
 }
@@ -696,6 +796,10 @@ export interface DownloadView extends Download {
   percentage: number;
   bytesPerSecond: number | null;
   secondsLeft: number | null;
+  /** Host names of the mirrors in use */
+  mirrors: string[];
+  isTestingMirrors: boolean;
+  canTestMirrors: boolean;
 }
 
 const viewColumns = {
@@ -726,6 +830,9 @@ function toView(row: {
     percentage: total > 0 ? Math.min(((checked ?? done) / total) * 100, 100) : 0,
     bytesPerSecond: speed > 0 ? speed : null,
     secondsLeft: speed > 0 && total > 0 ? Math.max(total - done, 0) / speed : null,
+    mirrors: job?.mirrors ?? [],
+    isTestingMirrors: job?.isTesting ?? false,
+    canTestMirrors: Boolean(job?.canTest && !job.isTesting && checked === null),
   };
 }
 

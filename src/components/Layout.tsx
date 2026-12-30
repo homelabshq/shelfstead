@@ -24,7 +24,7 @@ const SCRIPT = asset("/scripts/app.js");
 
 const PAGES: { id: Page; label: string; icon: IconName }[] = [
   { id: "browse", label: "Find", icon: "search" },
-  { id: "sources", label: "Sources", icon: "plus" },
+  { id: "sources", label: "Add more", icon: "plus" },
   { id: "library", label: "My library", icon: "library" },
   { id: "downloads", label: "Downloads", icon: "download" },
   { id: "settings", label: "Settings", icon: "settings" },

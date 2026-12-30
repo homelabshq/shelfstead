@@ -207,6 +207,42 @@ main.container {
   color: var(--muted);
 }
 
+.first-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0 0 24px;
+  padding: 0;
+  counter-reset: step;
+  list-style: none;
+}
+
+.first-steps li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 12px;
+  align-content: start;
+  counter-increment: step;
+}
+
+.first-steps li::before {
+  content: counter(step);
+  display: grid;
+  grid-row: span 2;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+  place-items: center;
+}
+
+.first-steps span {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 /* Controls */
 
 .icon {
@@ -296,6 +332,19 @@ main.container {
 .button:disabled {
   opacity: 0.6;
   cursor: progress;
+}
+
+/* For less important actions, looks like a link */
+button.link {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-family: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .buttons {
@@ -634,6 +683,15 @@ progress.paused::-moz-progress-bar {
   overflow-wrap: anywhere;
 }
 
+.file-details {
+  margin-top: 10px;
+}
+
+.file-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
 .auto-update {
   margin-top: 10px;
 }
@@ -692,6 +750,10 @@ progress.paused::-moz-progress-bar {
 .speed {
   color: var(--text);
   font-weight: 600;
+}
+
+.mirrors {
+  overflow-wrap: anywhere;
 }
 
 /* Sources */
@@ -885,6 +947,15 @@ progress.paused::-moz-progress-bar {
   color: var(--muted);
 }
 
+.advanced summary {
+  cursor: pointer;
+}
+
+.advanced summary h2 {
+  display: inline;
+  margin-right: 10px;
+}
+
 /* Name and explanation on the left, control on the right */
 .field {
   display: grid;
@@ -995,6 +1066,11 @@ dialog .buttons {
 }
 
 @media (max-width: 860px) {
+  .first-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
   main.container {
     padding-top: 20px;
   }

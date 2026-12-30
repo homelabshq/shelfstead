@@ -1,6 +1,6 @@
 # Other sources
 
-The **Sources** page has three ways to get files that are not in the Kiwix catalog. You can also [add files you already have](#adding-zim-files-you-already-have). All of them show up in your library and in kiwix-serve like other books. Only files that are also in the Kiwix catalog get updates.
+The **Add more** page has three ways to get files that are not in the Kiwix catalog. You can also [add files you already have](#adding-zim-files-you-already-have). All of them show up in your library and in kiwix-serve like other books. Only files that are also in the Kiwix catalog get updates.
 
 The app checks that a file arrived undamaged. It can't tell whether the content is trustworthy.
 
@@ -29,6 +29,6 @@ Anyone can upload there and Kiwix doesn't check the files, so look at who made a
 ## Adding ZIM files you already have
 
 1. Copy them into the `zim-files` folder, or the one you set as `ZIM_DIR`. Files in subfolders are not found.
-2. Click **Rescan folder** on the **My library** page.
+2. Click **Look for new files** on the **My library** page.
 
 Keep the original file names, because [updates](updating-books.md) are recognized by them. Files that are in the Kiwix catalog under the same name get updates like any other book.

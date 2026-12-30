@@ -26,7 +26,7 @@ Click **Check now** on the settings page to see the error. The server needs acce
 
 ### "Read" opens the wrong page or nothing
 
-Clear **Address of Kiwix** on the settings page and save, unless kiwix-serve has [its own address](access-and-security.md#a-fixed-address-for-kiwix). If you don't use the compose file, `KIWIX_PORT` has to match the port of kiwix-serve.
+Clear **Address of Kiwix** under **Advanced** on the settings page and save, unless kiwix-serve has [its own address](access-and-security.md#a-fixed-address-for-kiwix). If you don't use the compose file, `KIWIX_PORT` has to match the port of kiwix-serve.
 
 ### Buttons fail with "Forbidden"
 
@@ -40,7 +40,7 @@ It waits if other downloads are running or if it is outside the download hours. 
 
 ### A download is slow
 
-Check the speed limit on the settings page. Otherwise it depends on your connection and on how busy the mirrors are. The app [chooses the fastest ones](downloading.md#the-files) by itself, but some files only have one or two. Pausing and resuming a download tests them again. Downloading fewer files at the same time gives each one more speed.
+Check the speed limit on the settings page. Otherwise it depends on your connection and on how busy the mirrors are. The app [chooses the fastest ones](downloading.md#the-files) by itself, and **Too slow? Find a faster source** on the Downloads page tests them again. Downloading fewer files at the same time gives each one more speed.
 
 ### "Not enough disk space"
 
@@ -50,7 +50,7 @@ The app counts the space all running and queued downloads still need, plus 1 GB.
 
 It was replaced by a newer one. Click **Check now** on the settings page, then download the book again from the Find page.
 
-### "No mirror could provide an intact copy of the file"
+### "No server could provide an intact copy of the file"
 
 The mirrors are unreachable or their copy is damaged. Click **Try again** later. What is already downloaded and correct is kept.
 

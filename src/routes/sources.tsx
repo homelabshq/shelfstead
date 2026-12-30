@@ -32,7 +32,7 @@ function ArchiveFiles({
   files,
 }: Awaited<ReturnType<typeof getArchiveFiles>>) {
   if (files.length === 0) {
-    return <p class="muted small">There are no ZIM files in this upload.</p>;
+    return <p class="muted small">There is nothing in this upload that Kiwix can open.</p>;
   }
   return (
     <ul class="files">
@@ -105,13 +105,13 @@ app.get("/", (c) => {
   const query = c.req.query("q")?.trim() ?? "";
 
   return c.html(
-    <Layout title="More sources" activeNav="sources">
+    <Layout title="Add more" activeNav="sources">
       <div class="page-head">
         <div>
-          <h1>More sources</h1>
+          <h1>Add something else</h1>
           <p>
-            Get ZIM files that are not in the Kiwix catalog. They show up in your
-            library like all others, but without automatic updates.
+            Didn't find it? Save a website or get files from other places. They
+            show up in your library too, but don't get updates.
           </p>
         </div>
       </div>
@@ -122,8 +122,8 @@ app.get("/", (c) => {
           Save a website
         </h2>
         <p>
-          Zimit, a free service by Kiwix, turns the website into a ZIM file.
-          This can take a few hours. It is downloaded when it is ready.
+          Enter an address to get a copy you can read without internet. This can
+          take a few hours, and is downloaded by itself when it is ready.
         </p>
         <form
           class="one-line"
@@ -144,8 +144,8 @@ app.get("/", (c) => {
         </form>
         <div id="website-result"></div>
         <p class="small">
-          Up to 4 GB and 2 hours of loading pages, one website at a time. Zimit
-          sees the address, and only gets pages that need no login.
+          Zimit, a free service by Kiwix, makes the copy, so it sees the address.
+          One website at a time, up to 4 GB, and only pages that need no login.
         </p>
       </section>
 
@@ -154,7 +154,10 @@ app.get("/", (c) => {
           <Icon name="link" />
           Add from a link
         </h2>
-        <p>Paste the address of a ZIM file on any server.</p>
+        <p>
+          Paste a link to a file for Kiwix. Its name ends in .zim. The page of an
+          Internet Archive upload works too.
+        </p>
         <form
           class="one-line"
           hx-post="/sources/link"
@@ -179,9 +182,8 @@ app.get("/", (c) => {
           Search the Internet Archive
         </h2>
         <p>
-          Anyone can upload there and Kiwix doesn't check the files, so look at
-          who made them. Old copies of Wikipedia and others are left out
-          unless you search for them.
+          A public collection where anyone can upload, for example detailed maps.
+          Nobody checks the files, so look at who made them.
         </p>
         <form
           class="one-line"
@@ -196,7 +198,7 @@ app.get("/", (c) => {
             type="search"
             name="q"
             value={query}
-            placeholder="Leave empty for the most downloaded"
+            placeholder="Search, or leave empty for the most popular"
             aria-label="Search the Internet Archive"
           />
           <button class="button primary">Search</button>

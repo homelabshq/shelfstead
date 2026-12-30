@@ -1,5 +1,6 @@
 import { basename } from "path";
 import { getArchiveFiles, parseArchiveUrl, type ArchiveFile } from "./archive.js";
+import { TemporaryError } from "./temporary-error.js";
 import { isZimHeader, ZIM_HEADER_SIZE } from "./zim-file.js";
 
 export interface LinkInfo {
@@ -68,11 +69,15 @@ export async function getLinkInfo(link: string): Promise<LinkInfo> {
     signal: AbortSignal.timeout(30_000),
   }).catch((err: Error) => {
     const cause = (err.cause as Error | undefined)?.message ?? err.message;
-    throw new Error(`The link can't be opened: ${cause}`);
+    throw new TemporaryError(`The link can't be opened: ${cause}`);
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`The link can't be opened: the server says ${response.status}`);
+    const { status } = response;
+    const isBusy = status === 429 || status >= 500;
+    throw new (isBusy ? TemporaryError : Error)(
+      `The link can't be opened: the server says ${status}`
+    );
   }
   if (!isZimHeader(await readStart(response, ZIM_HEADER_SIZE))) {
     throw new Error("The link doesn't lead to a ZIM file");

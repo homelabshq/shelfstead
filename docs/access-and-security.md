@@ -28,7 +28,7 @@ If you use a reverse proxy or HTTPS, kiwix-serve usually has an address of its o
 KIWIX_SERVE_URL=https://kiwix.example.com
 ```
 
-**Read** then always opens that address. You can also enter it as **Address of Kiwix** on the settings page.
+**Read** then always opens that address. You can also enter it as **Address of Kiwix** under **Advanced** on the settings page.
 
 ## Reverse proxy
 

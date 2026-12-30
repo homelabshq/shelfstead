@@ -10,6 +10,8 @@ The **Find** page searches the Kiwix catalog. The best match comes first, typos 
 
 If something is not in the catalog, see [Other sources](sources.md).
 
+Books that don't fit on your disk are marked as too big.
+
 ## Choosing a version
 
 Many books come in several versions, which differ a lot in size. Choose one above the **Download** button:
@@ -28,17 +30,27 @@ The **Downloads** page shows the progress, the speed and the time left.
 |--------|--------------|
 | Pause | Stops the download and keeps what has been downloaded so far |
 | Resume | Continues from there |
+| Too slow? Find a faster source | Compares the servers that have the file and continues with the fastest. The names below the speed are the ones in use |
+| Download this next | Moves a waiting download to the front of the queue |
+| Try now | Continues an interrupted download right away instead of waiting |
 | Cancel | Stops the download and deletes the partial file |
 | Try again | Continues a failed download, or starts a cancelled one again |
+| Read | Opens a finished download in the reader |
 | Remove | Takes an ended download off the list. A finished file stays in your library, the partial file of a failed download is deleted |
 
 Two downloads run at the same time, and further ones wait. You can change this, set a speed limit or only allow downloads at certain hours on the [settings page](configuration.md#the-settings-page).
 
 After a restart or power cut, downloads continue where they stopped.
 
+If the connection is lost, the app tries again by itself after 1, 5, 15, 60 and 180 minutes. Only then, or if trying again can't help, the download fails and you get a [notification](notifications.md).
+
 ## The files
 
-Books from the catalog are downloaded from several mirrors at once. Before a download of 32 MB or more starts, the app tests for a few seconds how fast each mirror is and leaves out the slow ones. It does the same with the servers of the Internet Archive. While the download runs, it looks for faster ones every 5 minutes, unless you have set a speed limit. The data is checked against the checksums from Kiwix, and damaged parts are downloaded again.
+Books from the catalog are downloaded from several mirrors at once. Before a download of 32 MB or more starts, the app tests for a few seconds how fast each mirror is and leaves out the slow ones. It does the same with the servers of the Internet Archive. It remembers the result for an hour, and for a day to choose mirrors for smaller files. While the download runs, it looks for faster ones every 5 minutes, unless you have set a speed limit.
+
+Kiwix only names the mirrors close to you, sometimes just one or two. The app finds the others in the torrent file of the book. It doesn't use BitTorrent itself, so nothing is uploaded.
+
+The data is checked against the checksums from Kiwix, and damaged parts are downloaded again.
 
 While a download is unfinished, its file name ends in `.part`. The file next to it that ends in `.part.aria2` stores the progress. Leave both alone until the download is finished.
 

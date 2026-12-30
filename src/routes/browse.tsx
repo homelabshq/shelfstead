@@ -24,7 +24,8 @@ import {
   getDownloads,
   type DownloadView,
 } from "../services/downloader.js";
-import { formatBytes } from "../services/disk.js";
+import { formatBytes, getDiskSpace, hasEnoughSpace } from "../services/disk.js";
+import { getSetting } from "../services/settings.js";
 import { getLibraryStatusMap, type LibraryStatus } from "../services/library.js";
 import { languageName, preferredLanguage } from "../services/languages.js";
 import { topicLabel } from "../services/topics.js";
@@ -76,11 +77,17 @@ function languageSummary(codes: string): string {
 interface BookStates {
   library: Map<string, LibraryStatus>;
   downloads: Map<string | null, DownloadView>;
+  /** Free disk space in bytes, or null if unknown */
+  free: number | null;
 }
 
-const getBookStates = (): BookStates => ({
+const getBookStates = async (): Promise<BookStates> => ({
   library: getLibraryStatusMap(),
   downloads: new Map(getDownloads().map((d) => [d.bookId, d])),
+  free: await getDiskSpace(getSetting("downloadFolder")).then(
+    ({ available }) => available,
+    () => null
+  ),
 });
 
 function DownloadForm({
@@ -89,6 +96,7 @@ function DownloadForm({
   books,
   label,
   primary,
+  free,
 }: {
   /** The focus moves on to what has the same id after the download starts */
   id: string;
@@ -96,7 +104,13 @@ function DownloadForm({
   books: Book[];
   label: string;
   primary: boolean;
+  free: number | null;
 }) {
+  const fits = (book: Book) =>
+    free === null || hasEnoughSpace(free, (book.size ?? 0) * 1024);
+  // Versions are sorted by size, so this is the best one there is space for
+  const suggested = books.find(fits);
+
   return (
     <form
       hx-post="/browse/download"
@@ -107,8 +121,9 @@ function DownloadForm({
       {books.length > 1 ? (
         <select id={`version-${id}`} name="book" aria-label={`Version of ${title}`}>
           {books.map((book) => (
-            <option value={book.id}>
+            <option value={book.id} selected={book === suggested}>
               {versionName(book)} · {bookSize(book)}
+              {suggested && !fits(book) && " (too big)"}
             </option>
           ))}
         </select>
@@ -128,6 +143,9 @@ function DownloadForm({
         {label}{" "}
         {books.length === 1 && <span class="size">{bookSize(books[0])}</span>}
       </button>
+      {!suggested && free !== null && (
+        <p class="small muted">Too big: you have {formatBytes(free)} free</p>
+      )}
     </form>
   );
 }
@@ -215,6 +233,7 @@ function BookActions({
                 books={[book]}
                 label="Update"
                 primary
+                free={states.free}
               />
             )}
             <a
@@ -238,6 +257,7 @@ function BookActions({
               books={available}
               label="Download"
               primary={false}
+              free={states.free}
             />
           </details>
         ) : (
@@ -247,6 +267,7 @@ function BookActions({
             books={available}
             label={message ? "Try again" : "Download"}
             primary
+            free={states.free}
           />
         ))}
       {message && (
@@ -321,7 +342,7 @@ function BookItem({
 }
 
 /** One page of results, followed by a placeholder that loads the next one */
-function BookItems({
+async function BookItems({
   groups,
   filters,
   offset,
@@ -330,7 +351,7 @@ function BookItems({
   filters: Filters;
   offset: number;
 }) {
-  const states = getBookStates();
+  const states = await getBookStates();
   const nextOffset = offset + PAGE_SIZE;
 
   return (
@@ -511,6 +532,27 @@ function NoResults({
   );
 }
 
+/** Explains the app until there is something in it */
+function FirstSteps() {
+  if (getDownloads().length > 0 || getLibraryStatusMap().size > 0) return null;
+  return (
+    <ol class="first-steps">
+      <li>
+        <strong>Find</strong>
+        <span>Search for a subject, or pick a topic below.</span>
+      </li>
+      <li>
+        <strong>Download</strong>
+        <span>It continues even if you close this page.</span>
+      </li>
+      <li>
+        <strong>Read</strong>
+        <span>Open it from My library, with or without internet.</span>
+      </li>
+    </ol>
+  );
+}
+
 function Results({ filters }: { filters: Filters }) {
   const result = searchBooks(filters);
   const { groups, correctedQuery, isPartial } = result;
@@ -577,10 +619,10 @@ app.get("/", (c) => {
           hx-select="main"
           hx-swap="outerHTML"
         >
-          <h1>Getting the catalog from Kiwix</h1>
+          <h1>Getting the list of books</h1>
           <p>
             This takes about a minute the first time. The books show up here by
-            themselves. If they don't, start the sync in the{" "}
+            themselves. If they don't, click Check now in the{" "}
             <a href="/settings">settings</a> to see what is wrong.
           </p>
         </div>
@@ -614,6 +656,7 @@ app.get("/", (c) => {
           </p>
         </div>
       </div>
+      <FirstSteps />
       <form
         id="find"
         class="search"
@@ -667,14 +710,14 @@ app.get("/icon/:id", (c) => {
   });
 });
 
-function renderActions(c: Context, bookId: string, error?: string) {
+async function renderActions(c: Context, bookId: string, error?: string) {
   const book = getBookById(bookId);
   if (!book) return c.text("This book is no longer in the catalog.", 404);
   return c.html(
     <>
       <BookActions
         variants={getVariants(book)}
-        states={getBookStates()}
+        states={await getBookStates()}
         error={error}
       />
       <DownloadCount outOfBand />

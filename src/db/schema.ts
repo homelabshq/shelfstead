@@ -41,6 +41,9 @@ export const downloads = sqliteTable("downloads", {
   startedAt: integer("started_at", { mode: "timestamp" }),
   completedAt: integer("completed_at", { mode: "timestamp" }),
   error: text("error"),
+  priority: integer("priority").notNull().default(0), // Higher ones start first
+  attempts: integer("attempts").notNull().default(0), // Failed ones in a row
+  retryAt: integer("retry_at", { mode: "timestamp" }), // Queued, but not before this
 });
 
 export const localZims = sqliteTable("local_zims", {
@@ -59,6 +62,13 @@ export const localZims = sqliteTable("local_zims", {
 export const autoUpdates = sqliteTable("auto_updates", {
   series: text("series").primaryKey(), // File name without release, see zim-name.ts
   deleteOld: integer("delete_old", { mode: "boolean" }).notNull(),
+});
+
+// How fast servers were when they were last tested, to not test them every time
+export const mirrorSpeeds = sqliteTable("mirror_speeds", {
+  host: text("host").primaryKey(),
+  bytesPerSecond: integer("bytes_per_second").notNull(), // 0: didn't work
+  measuredAt: integer("measured_at", { mode: "timestamp" }).notNull(),
 });
 
 // Websites Zimit is making into ZIM files. Removed once the download starts.
