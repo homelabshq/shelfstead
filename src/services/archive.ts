@@ -14,6 +14,8 @@ export interface ArchiveFile {
   size: number;
   sha1: string | null;
   url: string;
+  /** Addresses of the same file on the servers that have a copy */
+  mirrors: string[];
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -94,14 +96,32 @@ export async function searchArchive(
   };
 }
 
+interface ArchiveLocation {
+  server: string;
+  dir: string;
+}
+
 /** The ZIM files of an upload that can be downloaded, newest name first */
 export async function getArchiveFiles(
   id: string
 ): Promise<{ title: string; files: ArchiveFile[] }> {
   const item = await getJson<{
     metadata?: Record<string, unknown>;
+    dir?: string;
+    workable_servers?: string[];
+    alternate_locations?: { workable?: ArchiveLocation[] };
     files?: { name: string; size?: string; sha1?: string; private?: string }[];
   }>(`${ARCHIVE}/metadata/${encodeURIComponent(id)}`);
+
+  // Several servers have a copy. The usual address leads to any one of them.
+  const locations = [
+    ...(item.workable_servers ?? []).map((server) => ({ server, dir: item.dir })),
+    ...(item.alternate_locations?.workable ?? []),
+  ].filter(
+    ({ server, dir }) => /^[\w.-]+\.archive\.org$/.test(server) && dir?.startsWith("/")
+  );
+  const encodePath = (path: string) =>
+    path.split("/").map(encodeURIComponent).join("/");
 
   const files = (item.files ?? [])
     .filter((file) => /\.zim$/i.test(file.name) && file.private !== "true")
@@ -109,7 +129,10 @@ export async function getArchiveFiles(
       name: file.name,
       size: Number(file.size) || 0,
       sha1: /^[0-9a-f]{40}$/i.test(file.sha1 ?? "") ? file.sha1! : null,
-      url: `${ARCHIVE}/download/${[id, ...file.name.split("/")].map(encodeURIComponent).join("/")}`,
+      url: `${ARCHIVE}/download/${encodePath(`${id}/${file.name}`)}`,
+      mirrors: locations.map(
+        ({ server, dir }) => `https://${server}${encodePath(`${dir}/${file.name}`)}`
+      ),
     }))
     .sort((a, b) => b.name.localeCompare(a.name));
   return { title: first(item.metadata?.title) || id, files };

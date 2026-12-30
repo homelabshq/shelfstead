@@ -40,7 +40,7 @@ It waits if other downloads are running or if it is outside the download hours. 
 
 ### A download is slow
 
-Check the speed limit on the settings page. Otherwise it depends on your connection and on how busy the Kiwix mirrors are. Downloading fewer files at the same time gives each one more speed.
+Check the speed limit on the settings page. Otherwise it depends on your connection and on how busy the mirrors are. The app [chooses the fastest ones](downloading.md#the-files) by itself, but some files only have one or two. Pausing and resuming a download tests them again. Downloading fewer files at the same time gives each one more speed.
 
 ### "Not enough disk space"
 

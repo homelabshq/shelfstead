@@ -248,6 +248,9 @@ test("finds ZIM files in the Internet Archive", async () => {
     200,
     {
       metadata: { title: "Maps" },
+      dir: "/3/items/maps",
+      workable_servers: ["ia1.us.archive.org", "evil.example"],
+      alternate_locations: { workable: [{ server: "dn1.ca.archive.org", dir: "/0/items/maps" }] },
       files: [
         { name: "sub dir/map #1.zim", size: "10", sha1: "a".repeat(40) },
         { name: "secret.zim", size: "10", private: "true" },
@@ -274,6 +277,10 @@ test("finds ZIM files in the Internet Archive", async () => {
   const { files } = await getArchiveFiles("maps");
   assert.deepEqual(files.map((f) => f.url), [
     "https://archive.org/download/maps/sub%20dir/map%20%231.zim",
+  ]);
+  assert.deepEqual(files[0].mirrors, [
+    "https://ia1.us.archive.org/3/items/maps/sub%20dir/map%20%231.zim",
+    "https://dn1.ca.archive.org/0/items/maps/sub%20dir/map%20%231.zim",
   ]);
   assert.deepEqual(parseArchiveUrl(new URL(files[0].url)), { id: "maps", file: "sub dir/map #1.zim" });
   assert.deepEqual(parseArchiveUrl(new URL("https://archive.org/details/maps")), { id: "maps", file: null });

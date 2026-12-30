@@ -166,6 +166,19 @@ export async function getTransfer(gid: string): Promise<TransferStatus> {
   };
 }
 
+/** Bytes per second a running transfer gets from each address it uses */
+export async function getMirrorSpeeds(gid: string): Promise<Map<string, number>> {
+  const { call } = await getDaemon();
+  const files = await call<
+    { servers: { uri: string; downloadSpeed: string }[] }[]
+  >("getServers", gid);
+  const speeds = new Map<string, number>();
+  for (const { uri, downloadSpeed } of files.flatMap((file) => file.servers)) {
+    speeds.set(uri, (speeds.get(uri) ?? 0) + Number(downloadSpeed));
+  }
+  return speeds;
+}
+
 /** Stop a transfer and wait until aria2 no longer touches its files */
 export async function removeTransfer(gid: string): Promise<void> {
   const { call } = await getDaemon();

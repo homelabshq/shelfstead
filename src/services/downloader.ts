@@ -21,15 +21,25 @@ import { scanLibrary } from "./library.js";
 import {
   addTransfer,
   forgetTransfer,
+  getMirrorSpeeds,
   getTransfer,
   removeTransfer,
   stopAria2,
   type TransferStatus,
 } from "./aria2.js";
+import {
+  hasChoice,
+  measureMirrors,
+  pickFastest,
+  shouldSwitch,
+} from "./mirrors.js";
 import { isDownloadTime } from "./download-hours.js";
 import { notify } from "./notify.js";
 
 const POLL_INTERVAL_MS = 500;
+
+/** How often running downloads look for faster mirrors; tests shorten it */
+export const mirrorCheck = { intervalMs: 5 * 60_000 };
 
 export const CANCELLED = "Cancelled by user";
 
@@ -70,6 +80,10 @@ export interface DownloadInfo {
   size: number | null;
   /** Metalink document for aria2, which saves to the partial file name */
   metalink: string;
+  /** Addresses to choose the fastest from */
+  mirrors: string[];
+  /** The same document, but with these addresses */
+  metalinkFor: (urls: string[]) => string;
   /** Whether aria2 can tell if the file is intact */
   hasChecksum: boolean;
 }
@@ -80,12 +94,15 @@ interface MetalinkParts {
   hashes: { type: string; value: string }[];
   /** <pieces> element, as is */
   pieces: string;
-  urls: { priority: number; url: string }[];
+  /** Best first */
+  urls: string[];
+  /** Addresses to choose the fastest from, if not the ones above */
+  mirrors?: string[];
 }
 
 function createDownloadInfo(parts: MetalinkParts): DownloadInfo {
   const { fileName, size, hashes, pieces, urls } = parts;
-  const metalink = [
+  const metalinkFor = (addresses: string[]) => [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<metalink xmlns="urn:ietf:params:xml:ns:metalink">',
     `<file name="${escapeXml(partialPath(fileName))}">`,
@@ -95,13 +112,20 @@ function createDownloadInfo(parts: MetalinkParts): DownloadInfo {
         `<hash type="${escapeXml(type)}">${escapeXml(value)}</hash>`
     ),
     pieces,
-    ...urls.map(
-      ({ priority, url }) => `<url priority="${priority}">${escapeXml(url)}</url>`
+    ...addresses.map(
+      (url, i) => `<url priority="${i + 1}">${escapeXml(url)}</url>`
     ),
     "</file>",
     "</metalink>",
   ].join("\n");
-  return { fileName, size, metalink, hasChecksum: hashes.length > 0 };
+  return {
+    fileName,
+    size,
+    metalink: metalinkFor(urls),
+    mirrors: parts.mirrors ?? urls,
+    metalinkFor,
+    hasChecksum: hashes.length > 0,
+  };
 }
 
 interface Meta4Xml {
@@ -154,10 +178,13 @@ export function parseMeta4(xml: string): DownloadInfo {
       value: hash["#text"],
     })),
     pieces: isPlain ? pieces : "",
-    urls: urls.map((url) => ({
-      priority: Number(url["@_priority"]) || 99,
-      url: url["#text"],
-    })),
+    urls: urls
+      .map((url) => ({
+        priority: Number(url["@_priority"]) || 99,
+        url: url["#text"],
+      }))
+      .sort((a, b) => a.priority - b.priority)
+      .map(({ url }) => url),
   });
 }
 
@@ -180,13 +207,14 @@ async function fetchMeta4(url: string): Promise<DownloadInfo> {
 export async function getDownloadInfo(url: string): Promise<DownloadInfo> {
   if (new URL(url).pathname.endsWith(".meta4")) return fetchMeta4(url);
 
-  const { fileName, size, sha1 } = await getLinkInfo(url);
+  const { fileName, size, sha1, mirrors } = await getLinkInfo(url);
   return createDownloadInfo({
     fileName,
     size,
     hashes: sha1 ? [{ type: "sha-1", value: sha1 }] : [],
     pieces: "",
-    urls: [{ priority: 1, url }],
+    urls: [url],
+    mirrors,
   });
 }
 
@@ -398,7 +426,7 @@ async function runDownload(download: Download, job: Job): Promise<void> {
 
   if (!isTransferred) {
     console.log(`Downloading ${info.fileName}`);
-    await transfer(info.metalink, filePath, job);
+    await transferFromFastest(info, filePath, job);
     if (signal.aborted) return;
   }
 
@@ -463,12 +491,60 @@ async function moveWithoutReplacing(from: string, to: string): Promise<void> {
   await rm(from);
 }
 
-/** Have aria2 download a file. Returns when it is complete or the job aborted. */
-async function transfer(
-  metalink: string,
+const hostNames = (urls: string[]) =>
+  urls.map((url) => new URL(url).hostname).join(", ");
+
+/** Download a file from the mirrors that are fastest at the moment */
+async function transferFromFastest(
+  info: DownloadInfo,
   filePath: string,
   job: Job
 ): Promise<void> {
+  const { size, mirrors } = info;
+  const { signal } = job.abort;
+
+  if (size && hasChoice(mirrors, size)) {
+    let used = pickFastest(await measureMirrors(mirrors, size, signal));
+
+    const findFaster = async (gid: string): Promise<string[] | null> => {
+      // The tests would exceed the limit, and it may be what slows us down
+      if (Number(getSetting("speedLimit")) > 0) return null;
+      // Some servers refuse further connections, so don't test the used ones
+      const others = mirrors.filter((url) => !used.includes(url));
+      const speeds = await measureMirrors(others, size, signal);
+      const current = await getMirrorSpeeds(gid);
+      for (const url of used) speeds.set(url, current.get(url) ?? 0);
+      return shouldSwitch(used, speeds) ? pickFastest(speeds) : null;
+    };
+
+    while (used.length > 0 && !signal.aborted) {
+      console.log(`Using ${hostNames(used)} for ${info.fileName}`);
+      try {
+        const metalink = info.metalinkFor(used);
+        const faster = await transfer(metalink, filePath, job, findFaster);
+        if (!faster) return;
+        used = faster;
+      } catch (err) {
+        console.warn(`Trying all mirrors: ${(err as Error).message}`);
+        break;
+      }
+    }
+    if (signal.aborted) return;
+  }
+
+  await transfer(info.metalink, filePath, job);
+}
+
+/**
+ * Have aria2 download a file. Returns when it is complete or the job aborted,
+ * or stops early and returns the faster mirrors to continue with.
+ */
+async function transfer(
+  metalink: string,
+  filePath: string,
+  job: Job,
+  findFaster?: (gid: string) => Promise<string[] | null>
+): Promise<string[] | null> {
   // Without a control file, aria2 has to read what is there to know what's
   // missing. That is the case for partial files older versions left behind.
   const checkExisting =
@@ -476,10 +552,15 @@ async function transfer(
   const gid = await addTransfer(metalink, dirname(filePath), checkExisting);
   const { signal } = job.abort;
 
+  let faster: string[] | null = null;
+  let nextCheck = Date.now() + mirrorCheck.intervalMs;
   let status: TransferStatus;
   do {
     await sleep(POLL_INTERVAL_MS, undefined, { signal }).catch(() => {});
-    if (signal.aborted) return removeTransfer(gid);
+    if (signal.aborted || faster) {
+      await removeTransfer(gid);
+      return faster;
+    }
 
     status = await getTransfer(gid);
     if (status.isChecking) {
@@ -489,10 +570,18 @@ async function transfer(
       job.bytesDone = status.bytesDone;
     }
     job.bytesPerSecond = status.bytesPerSecond;
+
+    if (findFaster && !status.isChecking && Date.now() >= nextCheck) {
+      nextCheck = Date.now() + mirrorCheck.intervalMs;
+      void findFaster(gid)
+        .then((mirrors) => (faster = mirrors))
+        .catch(() => {}); // The transfer just ended
+    }
   } while (status.state === "active" || status.state === "waiting");
 
   await forgetTransfer(gid);
   if (status.state !== "complete") throw new Error(status.error);
+  return null;
 }
 
 /** Stop working on a download and remember how far it got */

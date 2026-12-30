@@ -46,6 +46,7 @@ src/
     ├── catalog-worker.ts  # Runs the parser off the main thread
     ├── downloader.ts      # Download queue
     ├── aria2.ts           # Runs aria2 and talks to it over RPC
+    ├── mirrors.ts         # Tests which mirrors are fastest
     ├── download-hours.ts  # When downloads may run
     ├── auto-update.ts     # Automatic updates per book
     ├── notify.ts          # ntfy notifications
@@ -70,7 +71,7 @@ src/
 
 2. **Service Layer**: Business logic lives in `src/services/`, keeping route handlers thin.
 
-3. **Downloads**: A queue in `downloader.ts` hands files to one aria2 process, which writes to `<name>.zim.part` (progress in `.part.aria2`) and verifies checksums; the file is renamed when complete. The file size says nothing about progress because pieces arrive out of order. Pause keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start.
+3. **Downloads**: A queue in `downloader.ts` hands files to one aria2 process, which writes to `<name>.zim.part` (progress in `.part.aria2`) and verifies checksums; the file is renamed when complete. The file size says nothing about progress because pieces arrive out of order. Pause keeps the partial file, resume queues the download again, cancel deletes the partial file. Interrupted downloads are queued again on start. Before large downloads and every few minutes during them, `mirrors.ts` tests the mirrors, and aria2 only gets the fast ones. If those fail, it gets all of them.
 
 4. **Routes as Sub-Apps**: Each route file exports a Hono app mounted on the main server.
 
@@ -125,6 +126,6 @@ Six tables defined in `src/db/schema.ts`:
 
 - **Kiwix Catalog**: Fetches from `https://download.kiwix.org/library/library_zim.xml`
 - **Meta4 Files**: Parsed to resolve mirror URLs for ZIM downloads
-- **Internet Archive**: Search and metadata API, for files and their checksums
+- **Internet Archive**: Search and metadata API, for files, their checksums and the servers that have them
 - **Zimit**: API of `https://zimit.kiwix.org`, asked every minute while it works on a website
 - **Kiwix Serve**: Optional integration for viewing downloaded content. Version 4+ reads the generated `kiwix-library.opds` (OPDS; the old library.xml format is not supported)

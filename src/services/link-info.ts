@@ -1,11 +1,13 @@
 import { basename } from "path";
-import { getArchiveFiles, parseArchiveUrl } from "./archive.js";
+import { getArchiveFiles, parseArchiveUrl, type ArchiveFile } from "./archive.js";
 import { isZimHeader, ZIM_HEADER_SIZE } from "./zim-file.js";
 
 export interface LinkInfo {
   fileName: string;
   size: number;
   sha1: string | null;
+  /** Other addresses of the same file, if there are any */
+  mirrors: string[];
 }
 
 /** File name for a name from elsewhere, in a form kiwix-serve doesn't change */
@@ -90,13 +92,15 @@ export async function getLinkInfo(link: string): Promise<LinkInfo> {
     .find(Boolean);
   if (!fileName) throw new Error("The link has no file name ending in .zim");
 
-  return { fileName, size, sha1: await findChecksum(link) };
+  const file = await findArchiveFile(link);
+  return { fileName, size, sha1: file?.sha1 ?? null, mirrors: file?.mirrors ?? [] };
 }
 
-async function findChecksum(link: string): Promise<string | null> {
+/** What the Internet Archive knows about a file, if the link leads there */
+async function findArchiveFile(link: string): Promise<ArchiveFile | null> {
   const upload = parseArchiveUrl(new URL(link));
   if (!upload?.file) return null;
-  // Without it, the checksum inside of the ZIM file is used
+  // Without its checksum, the one inside of the ZIM file is used
   const item = await getArchiveFiles(upload.id).catch(() => null);
-  return item?.files.find(({ name }) => name === upload.file)?.sha1 ?? null;
+  return item?.files.find(({ name }) => name === upload.file) ?? null;
 }

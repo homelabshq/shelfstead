@@ -9,7 +9,7 @@ Find, download and update [Kiwix](https://kiwix.org) files such as Wikipedia, St
 ## Features
 
 - Search the Kiwix catalog by topic and language, even with typos
-- Download queue with pause and resume. It uses several mirrors at once, continues after a restart and checks every file
+- Download queue with pause and resume. It uses several of the fastest mirrors at once, continues after a restart and checks every file
 - Automatic updates for the books you choose
 - Speed limit and download hours, for example only at night
 - Files from any link or the Internet Archive, and whole websites saved as a ZIM file
