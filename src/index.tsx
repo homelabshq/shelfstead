@@ -1,3 +1,4 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "net";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { csrf } from "hono/csrf";
@@ -19,6 +20,10 @@ import downloadsRoutes from "./routes/downloads.js";
 import sourcesRoutes from "./routes/sources.js";
 import libraryRoutes from "./routes/library.js";
 import settingsRoutes from "./routes/settings.js";
+
+// Node gives up on an address after 250 ms if the server has several, which is
+// too short for servers on other continents
+setDefaultAutoSelectFamilyAttemptTimeout(1000);
 
 const app = new Hono();
 

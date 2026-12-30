@@ -38,7 +38,7 @@ After a restart or power cut, downloads continue where they stopped.
 
 ## The files
 
-Books from the catalog are downloaded from several mirrors at once. The data is checked against the checksums from Kiwix, and damaged parts are downloaded again.
+Books from the catalog are downloaded from several mirrors at once. Before a download of 32 MB or more starts, the app tests for a few seconds how fast each mirror is and leaves out the slow ones. It does the same with the servers of the Internet Archive. While the download runs, it looks for faster ones every 5 minutes, unless you have set a speed limit. The data is checked against the checksums from Kiwix, and damaged parts are downloaded again.
 
 While a download is unfinished, its file name ends in `.part`. The file next to it that ends in `.part.aria2` stores the progress. Leave both alone until the download is finished.
 
