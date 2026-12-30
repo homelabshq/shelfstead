@@ -12,6 +12,7 @@ It is in the same folder as your `docker-compose.yml`. All values are optional. 
 |----------|---------|-------------|
 | `TZ` | `UTC` | Time zone for the schedule, the download hours and displayed times, for example `Europe/Berlin` |
 | `PUID`, `PGID` | `1000` | User and group that own the downloaded files. Use the output of `id -u` and `id -g` |
+| `APP_AUTH` | no login | Name and password for the app, for example `'anna:a long password'`. See [Login](access-and-security.md#login) |
 | `APP_PORT` | `3000` | Port of the app |
 | `KIWIX_PORT` | `8080` | Port of kiwix-serve |
 | `ZIM_DIR` | `./zim-files` | Folder on your server for the ZIM files |

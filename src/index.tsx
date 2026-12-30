@@ -4,6 +4,7 @@ import { compress } from "hono/compress";
 import { csrf } from "hono/csrf";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { requireLogin } from "./auth.js";
 import {
   resumeInterruptedDownloads,
   stopAllDownloads,
@@ -31,7 +32,8 @@ app.get("/health", (c) => c.text("ok"));
 
 app.use(compress());
 
-// There is no login, so stop other websites from submitting forms to the app.
+// Browsers send the login along, if there is one at all, so stop other websites
+// from submitting forms to the app.
 // Only hosts are compared because a reverse proxy may terminate HTTPS.
 app.use(
   csrf({
@@ -47,6 +49,10 @@ const staticFiles = serveStatic({
 app.use("/images/*", staticFiles);
 app.use("/scripts/*", staticFiles);
 app.use("/styles/*", staticFiles);
+
+// Not for the files above, as browsers load some of them without the login, and
+// not for the health check
+app.use(requireLogin(process.env.APP_AUTH));
 
 // Home page - redirect to browse
 app.get("/", (c) => c.redirect("/browse"));

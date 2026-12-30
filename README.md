@@ -47,7 +47,7 @@ docker compose up -d
 
 Both parts start again by themselves when the server reboots.
 
-> **Security:** the app has no login, so don't make it reachable from the internet. See [Access and security](docs/access-and-security.md).
+> **Security:** anyone in your network can open the app unless you set a [login](docs/access-and-security.md#login). Don't make it reachable from the internet. See [Access and security](docs/access-and-security.md).
 
 ## First steps
 
