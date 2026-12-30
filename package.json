@@ -1,6 +1,6 @@
 {
   "name": "shelfstead",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Find, download and keep Wikipedia, manuals, books and websites for reading offline",
   "type": "module",
   "scripts": {
